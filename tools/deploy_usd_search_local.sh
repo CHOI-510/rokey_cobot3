@@ -23,6 +23,31 @@ if ! command -v nvidia-smi >/dev/null || ! nvidia-smi >/dev/null 2>&1; then
   echo "Warning: nvidia-smi not found or failed. GPU acceleration (and thumbnail" >&2
   echo "rendering) will not be available; SigLIP2 will fall back to CPU." >&2
   GPU_AVAILABLE=0
+elif ! docker run --rm --gpus all nvidia/cuda:12.3.1-base-ubuntu22.04 nvidia-smi >/dev/null 2>&1; then
+  # nvidia-smi works on the host, but Docker itself can't reach the GPU: the
+  # NVIDIA Container Toolkit isn't registered with the Docker daemon.
+  cat <<'EOF' >&2
+Error: nvidia-smi works on the host, but Docker cannot access the GPU
+("could not select device driver \"nvidia\" with capabilities: [[gpu]]").
+This means the NVIDIA Container Toolkit isn't set up for Docker. On Ubuntu,
+install it from NVIDIA's own apt repo (it's not in Ubuntu's default repos):
+
+  curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+    | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+  curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+    | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+    | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+  sudo apt-get update
+  sudo apt-get install -y nvidia-container-toolkit
+  sudo nvidia-ctk runtime configure --runtime=docker
+  sudo systemctl restart docker
+
+Verify with:
+  docker run --rm --gpus all nvidia/cuda:12.3.1-base-ubuntu22.04 nvidia-smi
+
+Then re-run this script.
+EOF
+  exit 1
 else
   GPU_AVAILABLE=1
 fi

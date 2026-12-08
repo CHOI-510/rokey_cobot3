@@ -80,6 +80,13 @@ EOF
   exit 1
 fi
 
+if ! command -v git-lfs >/dev/null 2>&1; then
+  echo "Installing git-lfs (the SigLIP2/tokenizer model files are stored in Git LFS)..." >&2
+  sudo apt-get update
+  sudo apt-get install -y git-lfs
+fi
+git lfs install --skip-repo
+
 if [ -d "$INSTALL_DIR/.git" ]; then
   echo "Updating existing checkout at $INSTALL_DIR"
   git -C "$INSTALL_DIR" pull --ff-only
@@ -89,6 +96,7 @@ else
 fi
 
 cd "$INSTALL_DIR"
+git lfs pull
 
 if [ "$GPU_AVAILABLE" -eq 1 ]; then
   docker compose -f docker-compose.yml -f docker-compose.gpu-plugins.yml up -d --build

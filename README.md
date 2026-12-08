@@ -64,3 +64,14 @@ python3 tools/usd_search_ui.py --url http://localhost:8080
 ```
 
 이후 브라우저에서 http://localhost:8765/ 에 접속하면 됩니다. 1번은 컨테이너가 계속 떠 있는 동안은 다시 실행할 필요 없고(재부팅 등으로 멈췄을 때만 재실행), 2번은 UI를 쓸 때마다 실행하면 됩니다.
+
+#### 컨테이너 종료 / 재시작
+
+이미지를 다시 빌드할 필요 없이 멈추고 다시 띄우려면:
+
+```bash
+./tools/stop_usd_search_local.sh    # 종료 (컨테이너/볼륨 유지)
+./tools/start_usd_search_local.sh   # 재시작 (재빌드 없이 빠르게)
+```
+
+`deploy_usd_search_local.sh`는 최초 설치나 저장소 업데이트(재빌드 포함)가 필요할 때만 다시 실행하면 됩니다.

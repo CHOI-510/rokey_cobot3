@@ -1,17 +1,16 @@
+
 from pathlib import Path
 
-# ==================================================
-# 1. Isaac Sim 실행
-# ==================================================
-
+# ============================================================
+# 1. 앱 시작
+# ============================================================
 from isaacsim import SimulationApp
 
 simulation_app = SimulationApp({"headless": False})
 
-# ==================================================
-# 2. 모듈 가져오기
-# ==================================================
-
+# ============================================================
+# 2. Isaac 모듈 import
+# ============================================================
 import numpy as np
 import omni.kit.commands
 
@@ -20,9 +19,9 @@ from isaacsim.core.prims import SingleArticulation
 from isaacsim.core.utils.stage import add_reference_to_stage
 from isaacsim.core.utils.types import ArticulationAction
 
-# ==================================================
-# 3. 파라미터 설정
-# ==================================================
+# ============================================================
+# 파라미터 설정
+# ============================================================
 
 ROBOT_USD = (
     Path(__file__).resolve().parents[1]
@@ -31,17 +30,18 @@ ROBOT_USD = (
 )
 
 START_DEG = [45, 0, 90, 0, 90, 0]
-TARGET_DEG = [-45, 0, 90, 0, 90, 0]
+
+ROTATION_DEG = 45.0
+TOLERANCE_DEG = 1.0
 
 GRIPPER_OPEN = 0.0
 GRIPPER_CLOSE = 0.9
 
 MOVE_FRAME = 100
-END_FRAME = 150
 
-# ==================================================
-# 4. World 생성
-# ==================================================
+# ============================================================
+# World 생성
+# ============================================================
 
 world = World(stage_units_in_meters=1.0)
 
@@ -52,9 +52,9 @@ omni.kit.commands.execute(
     lighting_mode="Default"
 )
 
-# ==================================================
-# 5. 로봇 생성
-# ==================================================
+# ============================================================
+# 로봇 불러오기
+# ============================================================
 
 add_reference_to_stage(
     usd_path=str(ROBOT_USD),
@@ -70,24 +70,25 @@ robot = world.scene.add(
 
 world.reset()
 
-# ==================================================
-# 6. 관절 정보 확인
-# ==================================================
+# ============================================================
+# 관절 정보
+# ============================================================
 
-print("전체 관절 개수:", robot.num_dof)
-print("관절 이름:", robot.dof_names)
+print("관절 개수:", robot.num_dof)
 
-arm = []
+for index, name in enumerate(robot.dof_names):
+    print(f"{index}: {name}")
 
-for i in range(1, 7):
-    index = robot.get_dof_index(f"joint_{i}")
-    arm.append(index)
+arm = [
+    robot.get_dof_index(f"joint_{i}")
+    for i in range(1, 7)
+]
 
 finger = robot.get_dof_index("finger_joint")
 
-# ==================================================
-# 7. 초기 자세 설정
-# ==================================================
+# ============================================================
+# 초기 자세
+# ============================================================
 
 start = np.zeros(robot.num_dof)
 
@@ -96,25 +97,39 @@ start[finger] = GRIPPER_OPEN
 
 robot.set_joint_positions(start)
 
-# 초기 자세를 모터 목표로도 설정
 robot.apply_action(
     ArticulationAction(joint_positions=start)
 )
 
-# ==================================================
-# 8. 목표 자세 설정
-# ==================================================
+# ============================================================
+# 로봇 이동 함수
+# ============================================================
 
-target = start.copy()
+def send_goal(goal_deg):
 
-target[arm] = np.radians(TARGET_DEG)
-target[finger] = GRIPPER_CLOSE
+    target = start.copy()
 
-# ==================================================
-# 9. 메인 루프
-# ==================================================
+    target[arm[0]] = np.radians(goal_deg)
+
+    if goal_deg < 0:
+        target[finger] = GRIPPER_CLOSE
+    else:
+        target[finger] = GRIPPER_OPEN
+
+    robot.apply_action(
+        ArticulationAction(joint_positions=target)
+    )
+
+    print(f"목표 각도: {goal_deg} deg")
+
+
+# ============================================================
+# 3. 메인 루프
+# ============================================================
 
 frame = 0
+
+goal_deg = -ROTATION_DEG
 
 while simulation_app.is_running():
 
@@ -125,30 +140,33 @@ while simulation_app.is_running():
 
     frame += 1
 
-    # 100번째 프레임에 이동
+    # 첫 번째 이동
     if frame == MOVE_FRAME:
 
-        robot.apply_action(
-            ArticulationAction(joint_positions=target)
-        )
+        send_goal(goal_deg)
 
-        print("이동 시작")
-
-    # 현재 관절 위치 확인
-    if MOVE_FRAME <= frame <= END_FRAME:
+    # 반복 이동
+    elif frame > MOVE_FRAME:
 
         q = robot.get_joint_positions()
 
-        angle = np.degrees(q[arm[0]])
+        joint_1_deg = np.degrees(q[arm[0]])
 
-        print(
-            f"Frame: {frame} | "
-            f"Joint 1: {angle:.1f} deg | "
-            f"Gripper: {q[finger]:.2f} rad"
-        )
+        error = abs(joint_1_deg - goal_deg)
 
-# ==================================================
-# 10. 종료
-# ==================================================
+        # 목표 각도에 도착했는지 확인
+        if error < TOLERANCE_DEG:
+
+            print(f"{goal_deg} deg 도착")
+
+            # 반대 방향으로 목표 변경
+            goal_deg = -goal_deg
+
+            # 새로운 이동 명령
+            send_goal(goal_deg)
+
+# ============================================================
+# 4. 종료
+# ============================================================
 
 simulation_app.close()

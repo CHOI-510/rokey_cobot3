@@ -68,8 +68,9 @@ while simulation_app.is_running():
         # TODO
         if reset_needed:  # Stop 다음 첫 Play 프레임: 먼저 reset
             world.reset()
+            goal_deg = -45.0
             reset_needed = False
-            print("reset 완료: 처음부터 다시 시작")        
+            print("reset 완료: 처음부터 다시 시작")
         send_goal(goal_deg)
         joint_1_deg = np.degrees(robot.get_joint_positions()[arm[0]])
         if abs(joint_1_deg - goal_deg) < TOLERANCE_DEG:

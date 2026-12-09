@@ -5,7 +5,9 @@
 """
 
 import argparse
+import sys
 import time
+import traceback
 
 
 def update_speed(speed, direction, acceleration, max_speed, dt):
@@ -30,8 +32,14 @@ def main():
     simulation_app = SimulationApp({"headless": False})
     try:
         run(simulation_app, args.usd)
+    except Exception:
+        # Isaac Sim 종료 전에 오류를 터미널에 남긴다.
+        traceback.print_exc()
+        sys.stderr.flush()
+        return 1
     finally:
         simulation_app.close()
+    return 0
 
 
 def run(simulation_app, usd_path):
@@ -126,4 +134,4 @@ def run(simulation_app, usd_path):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

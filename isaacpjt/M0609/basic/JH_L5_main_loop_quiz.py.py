@@ -70,6 +70,7 @@ while simulation_app.is_running():
             world.reset()
             reset_needed = False
             print("reset 완료: 처음부터 다시 시작")        
+        send_goal(goal_deg)
         joint_1_deg = np.degrees(robot.get_joint_positions()[arm[0]])
         if abs(joint_1_deg - goal_deg) < TOLERANCE_DEG:
             print(f"시각 {world.current_time:5.2f} s | joint_1 {joint_1_deg:6.1f} deg, {goal_deg:.0f} deg 도착")

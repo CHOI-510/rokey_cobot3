@@ -1,13 +1,15 @@
 """[방향키 연습] Galbot G1 모델 움직이기
 
 실행: isaac_python isaacpjt/M0609/basic/JH_test.py
-로컬 USD 사용: 위 명령 끝에 --usd /경로/g1.usd 추가
+기본 모델: ~/galbot-usds/G1/Galbot_G1.usda
+다른 모델 경로 사용: 위 명령 끝에 --usd /경로/g1.usd 추가
 """
 
 import argparse
 import sys
 import time
 import traceback
+from pathlib import Path
 
 
 def update_speed(speed, direction, acceleration, max_speed, dt):
@@ -27,11 +29,20 @@ def main():
     parser.add_argument("--usd", help="Galbot G1 USD 경로")
     args = parser.parse_args()
 
+    # Isaac Sim 5.1 기본 에셋에는 Galbot G1이 없어 로컬 모델을 사용한다.
+    usd_path = args.usd
+    if usd_path is None:
+        local_model = Path.home() / "galbot-usds/G1/Galbot_G1.usda"
+        if not local_model.is_file():
+            parser.error(f"Galbot G1 모델이 없습니다: {local_model}\n"
+                         "galbot-usds 저장소를 받거나 --usd로 모델 경로를 지정하세요.")
+        usd_path = str(local_model)
+
     from isaacsim import SimulationApp
 
     simulation_app = SimulationApp({"headless": False})
     try:
-        run(simulation_app, args.usd)
+        run(simulation_app, usd_path)
     except Exception:
         # Isaac Sim 종료 전에 오류를 터미널에 남긴다.
         traceback.print_exc()
@@ -51,14 +62,7 @@ def run(simulation_app, usd_path):
     import omni.usd
     from isaacsim.core.api import World
     from isaacsim.core.utils.viewports import set_camera_view
-    from isaacsim.storage.native import get_assets_root_path
     from pxr import Gf, Sdf, UsdGeom, UsdLux
-
-    if usd_path is None:
-        assets_root = get_assets_root_path()
-        if not assets_root:
-            raise RuntimeError("Isaac Sim 에셋 경로를 찾을 수 없습니다. --usd를 지정하세요.")
-        usd_path = assets_root + "/Isaac/Robots/Galbot/galbot/g1.usd"
 
     if not Sdf.Layer.FindOrOpen(usd_path):
         raise RuntimeError(f"Galbot G1 USD를 열 수 없습니다. --usd를 확인하세요: {usd_path}")

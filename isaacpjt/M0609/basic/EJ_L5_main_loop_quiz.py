@@ -59,11 +59,23 @@ send_goal(goal_deg)
 # 3. 메인 루프 (창이 열려 있는 동안 한 프레임씩 진행)
 # ============================================================
 # TODO
+reset_needed = False  # Stop 이 눌렸는지 기억하는 플래그
+
 while simulation_app.is_running():
     world.step(render=True)
     # TODO
+    if world.is_stopped() and not reset_needed:   # Stop 을 감지
+        reset_needed = True
+
     if world.is_playing():
         # TODO
+        if reset_needed:                          # Stop 뒤 다시 Play 된 첫 프레임
+            world.reset()                         # 로봇 → 홈 자세(default state), 시각 → 0
+            reset_needed = False
+            goal_deg = -45.0                      # 내가 만든 변수도 처음 값으로
+            send_goal(goal_deg)                   # 모터 목표도 처음과 똑같이 다시 보냄
+            print("reset 완료: 홈 자세에서 처음부터 다시 시작")
+
         joint_1_deg = np.degrees(robot.get_joint_positions()[arm[0]])
         if abs(joint_1_deg - goal_deg) < TOLERANCE_DEG:
             print(f"시각 {world.current_time:5.2f} s | joint_1 {joint_1_deg:6.1f} deg, {goal_deg:.0f} deg 도착")

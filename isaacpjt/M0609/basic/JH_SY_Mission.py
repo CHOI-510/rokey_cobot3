@@ -6,16 +6,13 @@
 """
 
 import argparse
-import asyncio
-import base64
-import json
 import os
 import queue
 import random
 import subprocess
-from tempfile import TemporaryDirectory
+import sys
+import traceback
 from threading import Thread
-from uuid import uuid4
 from pathlib import Path
 
 def parse_capture_color(argv=None):
@@ -32,7 +29,47 @@ def parse_capture_color(argv=None):
     return parser.parse_args(argv).capture_color
 
 
+def bridge_environment(env, roots):
+    """Prefer the ROS libraries shipped with this Isaac Sim installation."""
+    distro = env.get("ROS_DISTRO") or "jazzy"
+    for root in roots:
+        for extension in ("isaacsim.ros2.core", "isaacsim.ros2.bridge"):
+            directories = [root / "exts" / extension]
+            directories.extend(sorted((root / "extscache").glob(f"{extension}-*")))
+            for directory in directories:
+                library = directory / distro / "lib"
+                if not (library / "librmw_fastrtps_cpp.so").is_file():
+                    continue
+                updated = env.copy()
+                updated["ROS_DISTRO"] = distro
+                updated["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
+                for key in ("LD_LIBRARY_PATH", "PYTHONPATH"):
+                    paths = [
+                        path for path in env.get(key, "").split(os.pathsep)
+                        if path and not path.startswith("/opt/ros/") and path != str(library)
+                    ]
+                    if key == "LD_LIBRARY_PATH":
+                        paths.insert(0, str(library))
+                    updated[key] = os.pathsep.join(paths)
+                return updated
+    return env
+
+
+def prepare_ros_bridge():
+    executable = Path(sys.executable)
+    roots = [*executable.parents, *executable.resolve().parents]
+    for key in ("ISAAC_PATH", "EXP_PATH"):
+        if os.environ.get(key):
+            path = Path(os.environ[key])
+            roots.extend((path, path.parent))
+    env = bridge_environment(os.environ.copy(), dict.fromkeys(roots))
+    if env != os.environ:
+        print(f"Isaac Sim ROS 2 라이브러리: {env['LD_LIBRARY_PATH'].split(os.pathsep)[0]}", flush=True)
+        os.execve(sys.executable, [sys.executable, *sys.argv], env)
+
+
 capture_color = parse_capture_color()
+prepare_ros_bridge()
 
 
 # ============================================================
@@ -46,18 +83,19 @@ simulation_app = SimulationApp({"headless": False})
 # 2. Isaac 모듈 import (앱을 켠 뒤에)
 # ============================================================
 import numpy as np
+import omni.graph.core as og
+import omni.kit.app
 import omni.kit.commands
 from isaacsim.core.api import World
 from isaacsim.core.api.controllers import BaseController
 from isaacsim.core.api.objects import DynamicCuboid, VisualCuboid
 from isaacsim.core.api.tasks import BaseTask
+from isaacsim.core.utils.extensions import enable_extension
 from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage
 from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.robot.manipulators.grippers import ParallelGripper
 from isaacsim.robot.manipulators.manipulators import SingleManipulator
-from omni.kit.viewport.utility import capture_viewport_to_file, get_active_viewport
-from PIL import Image as PillowImage
-from pxr import Gf, UsdGeom
+from pxr import Sdf, Usd, UsdGeom
 ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 HOME_DEG = [0, 0, 90, 0, 90, 0]
@@ -67,7 +105,8 @@ DETECTION_SETTLE_FRAMES = 5
 PICK_DEG = [0, 18, 101, 0, 61, 0]        # 큐브를 집는 자세 (정면 0 deg)
 DROP_YAW_DEG = {1: -45, 2: 45}
 CUBE_COLORS = {1: (0.0, 0.0, 1.0), 2: (0.0, 1.0, 0.0)}
-CAMERA_POSITION = (0.95, 0.0, 0.60)
+ROBOT_PRIM = "/World/m0609_rg2_d455"
+CAMERA_TOPIC = "/mission/camera_rgb"
 
 CUBE_POSITION = np.array([0.45, 0.0, 0.02575])  # 로봇 정면 (m)
 CUBE_SIZE = 0.0515                               # 큐브 한 변 (m)
@@ -113,16 +152,48 @@ def start_ros_worker():
     return process, messages
 
 
-async def capture_rgb(viewport, output_path):
-    capture = capture_viewport_to_file(viewport, file_path=str(output_path))
-    await asyncio.wait_for(capture.wait_for_result(), timeout=15)
-    with PillowImage.open(output_path) as frame:
-        rgb = frame.convert("RGB")
-        return {
-            "height": rgb.height,
-            "width": rgb.width,
-            "rgb": base64.b64encode(rgb.tobytes()).decode("ascii"),
-        }
+def start_camera_graph():
+    """Use the wrist RGB camera and the same graph nodes as the ROS camera exercise."""
+    robot_prim = get_current_stage().GetPrimAtPath(ROBOT_PRIM)
+    cameras = [prim.GetPath() for prim in Usd.PrimRange(robot_prim) if prim.IsA(UsdGeom.Camera)]
+    color_cameras = [
+        path for path in cameras if any(name in path.name.lower() for name in ("color", "rgb"))
+    ]
+    if len(color_cameras) == 1:
+        camera = color_cameras[0]
+    elif len(cameras) == 1:
+        camera = cameras[0]
+    else:
+        raise RuntimeError(f"D455 RGB 카메라를 선택할 수 없습니다. 카메라 후보: {cameras}")
+
+    keys = og.Controller.Keys
+    og.Controller.edit(
+        {"graph_path": "/World/MissionRGB", "evaluator_name": "execution"},
+        {
+            keys.CREATE_NODES: [
+                ("Tick", "omni.graph.action.OnPlaybackTick"),
+                ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+                ("Render", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
+                ("RGB", "isaacsim.ros2.bridge.ROS2CameraHelper"),
+            ],
+            keys.CONNECT: [
+                ("Tick.outputs:tick", "Render.inputs:execIn"),
+                ("Render.outputs:execOut", "RGB.inputs:execIn"),
+                ("Render.outputs:renderProductPath", "RGB.inputs:renderProductPath"),
+                ("Context.outputs:context", "RGB.inputs:context"),
+            ],
+            keys.SET_VALUES: [
+                ("Context.inputs:useDomainIDEnvVar", True),
+                ("Render.inputs:cameraPrim", [Sdf.Path(str(camera))]),
+                ("Render.inputs:width", 640),
+                ("Render.inputs:height", 480),
+                ("RGB.inputs:type", "rgb"),
+                ("RGB.inputs:topicName", CAMERA_TOPIC),
+                ("RGB.inputs:frameId", "wrist_camera"),
+            ],
+        },
+    )
+    print(f"탐지 자세 도달. D455 RGB 대기 중: {camera}", flush=True)
 
 
 # ------------------------------------------------------------
@@ -275,17 +346,10 @@ omni.kit.commands.execute(
 task = PickEnvTask(name="pick_env")
 world.add_task(task)
 world.reset()
-camera_path = "/World/PregraspCamera"
-camera = UsdGeom.Camera.Define(get_current_stage(), camera_path)
-view = Gf.Matrix4d().SetLookAt(
-    Gf.Vec3d(*CAMERA_POSITION), Gf.Vec3d(*map(float, CUBE_POSITION)), Gf.Vec3d(0.0, 0.0, 1.0),
-)
-camera.AddTransformOp().Set(view.GetInverse())
-viewport = get_active_viewport()
-if viewport is None:
-    raise RuntimeError("RGB 촬영에 사용할 Isaac Sim 뷰포트가 없습니다.")
-viewport.camera_path = camera_path
-viewport.texture_resolution = (640, 480)
+bridge_name = "isaacsim.ros2.bridge"
+enable_extension(bridge_name)
+simulation_app.update()
+extensions = omni.kit.app.get_app().get_extension_manager()
 
 params = task.get_params()
 robot_name = params["robot_name"]["value"]
@@ -308,14 +372,14 @@ last_step = 0
 reset_needed = False
 settle_frames = 0
 bag_saved = False
-capture_task = None
+graph_started = False
+camera_failed = False
+image_requested = False
 detection_action = ArticulationAction(
     joint_positions=np.radians(DETECTION_DEG),
     joint_indices=arm,
 )
 print("큐브 탐지 자세로 이동합니다.", flush=True)
-
-capture_directory = TemporaryDirectory(prefix="jh_sy_rgb_")
 
 try:
     while simulation_app.is_running():
@@ -324,7 +388,12 @@ try:
             event, _, value = ros_messages.get_nowait().partition(" ")
             if event == "ready":
                 ros_ready = True
+            elif event == "image":
+                image_sent = True
+                if capture_color is None:
+                    print("/rgb 발행 완료. /color_id 대기 중", flush=True)
             elif event == "bag":
+                bag_saved = True
                 print(f"RGB bag 저장 완료: {value}", flush=True)
             elif event == "color" and capture_color is None and image_sent and not controller.steps:
                 if int(value) == task.color_id:
@@ -339,14 +408,11 @@ try:
         if not world.is_playing():
             continue
         if reset_needed:
-            if capture_task is not None:
-                capture_task.cancel()
-                capture_task = None
             world.reset()
-            viewport.camera_path = camera_path
             controller.reset()
             last_step = 0
             image_sent = False
+            image_requested = False
             settle_frames = 0
             reset_needed = False
             print("reset 완료: 새 큐브로 다시 시작", flush=True)
@@ -362,24 +428,27 @@ try:
             settle_frames += 1
             if settle_frames < DETECTION_SETTLE_FRAMES:
                 continue
-            if not ros_ready:
-                continue
-            if capture_task is None:
-                viewport.camera_path = camera_path
-                output_path = Path(capture_directory.name) / f"{uuid4().hex}.png"
-                capture_task = asyncio.ensure_future(capture_rgb(viewport, output_path))
-                continue
-            if not capture_task.done():
-                continue
-            image = capture_task.result()
-            capture_task = None
-            image["bag_color"] = None if bag_saved else capture_color
-            ros_worker.stdin.write(json.dumps(image) + "\n")
-            ros_worker.stdin.flush()
-            bag_saved = capture_color is not None
-            image_sent = True
-            if capture_color is None:
-                print("/rgb 발행 완료. /color_id 대기 중", flush=True)
+            if ros_ready and not image_requested and not camera_failed:
+                if not graph_started:
+                    if not extensions.is_extension_enabled(bridge_name):
+                        camera_failed = True
+                        print("ROS 2 Bridge 시작 실패: /rgb 발행과 bag 저장을 시작할 수 없습니다. 위 Bridge 로그를 확인하세요.",
+                              file=sys.stderr, flush=True)
+                        continue
+                    try:
+                        start_camera_graph()
+                    except Exception:
+                        camera_failed = True
+                        traceback.print_exc()
+                        print("RGB 그래프 시작 실패. Isaac Sim 창은 열린 상태로 유지합니다.",
+                              file=sys.stderr, flush=True)
+                        continue
+                    graph_started = True
+                bag_color = 0 if bag_saved or capture_color is None else capture_color
+                ros_worker.stdin.write(f"{bag_color}\n")
+                ros_worker.stdin.flush()
+                image_requested = True
+            continue
 
         if capture_color is not None:
             continue
@@ -409,9 +478,4 @@ finally:
             ros_worker.terminate()
             ros_worker.wait()
     finally:
-        if capture_task is not None:
-            capture_task.cancel()
-        try:
-            simulation_app.close()
-        finally:
-            capture_directory.cleanup()
+        simulation_app.close()

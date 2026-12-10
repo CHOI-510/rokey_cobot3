@@ -1,6 +1,4 @@
 """ROS 2 worker for JH_SY_Mission.py, run by system Python."""
-import base64
-import json
 import queue
 import sys
 from datetime import datetime
@@ -8,7 +6,7 @@ from pathlib import Path
 from threading import Thread
 
 import rclpy
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from std_msgs.msg import Int32
 
@@ -45,7 +43,23 @@ def main():
     publisher = node.create_publisher(
         Image, RGB_TOPIC, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
     )
-    subscription = node.create_subscription(
+    bag_color = None
+
+    def receive_image(image):
+        nonlocal bag_color
+        if bag_color is None:
+            return
+        if bag_color:
+            path = save_bag(image, node.get_clock().now().nanoseconds, bag_color)
+            print(f"bag {path}", flush=True)
+        bag_color = None
+        publisher.publish(image)
+        print("image", flush=True)
+
+    rgb_subscription = node.create_subscription(
+        Image, "/mission/camera_rgb", receive_image, qos_profile_sensor_data,
+    )
+    color_subscription = node.create_subscription(
         Int32, "/color_id", lambda msg: print(f"color {msg.data}", flush=True), 10,
     )
     incoming = queue.SimpleQueue()
@@ -66,18 +80,7 @@ def main():
                 continue
             if line is None:
                 break
-            data = json.loads(line)
-            now = node.get_clock().now()
-            image = Image(
-                height=data["height"], width=data["width"], encoding="rgb8",
-                step=data["width"] * 3, data=base64.b64decode(data["rgb"]),
-            )
-            image.header.stamp = now.to_msg()
-            image.header.frame_id = "pregrasp_camera_optical"
-            if data["bag_color"] is not None:
-                path = save_bag(image, now.nanoseconds, data["bag_color"])
-                print(f"bag {path}", flush=True)
-            publisher.publish(image)
+            bag_color = int(line)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

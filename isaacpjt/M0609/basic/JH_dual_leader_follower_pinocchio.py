@@ -853,10 +853,14 @@ def run(simulation_app, args):
 
         if args.follower_mode == "admittance":
             pos_discrepancy = T_F_from_bar[:3, 3] - p_F_des
-            # 1차 가상 Admittance 필터 (내부 응력이 생기는 방향으로 최대 2 cm까지 부드럽게 양보)
-            admittance_offset = 0.85 * admittance_offset + 0.15 * np.clip(
-                0.35 * pos_discrepancy, -0.02, 0.02
+            # 비등방성(Anisotropic) 컴플라이언스:
+            # 중력 방향(Z축)은 강성 유지(0으로 차단)하여 처짐 누적(침몰)을 방지하고,
+            # 수평면(X, Y)의 내부 응력 오차만 소폭 유연하게 흡수
+            pos_discrepancy[2] = 0.0
+            admittance_offset = 0.80 * admittance_offset + 0.12 * np.clip(
+                0.30 * pos_discrepancy, -0.015, 0.015
             )
+            admittance_offset[2] = 0.0
             p_F_des = p_F_des + admittance_offset
 
         q_F_cmd, ok_F_exec = follower_solver.ik_world(p_F_des, R_F_des, q_F_meas)

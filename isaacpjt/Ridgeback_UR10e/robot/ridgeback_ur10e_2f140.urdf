@@ -1,0 +1,932 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="ridgeback_ur10e_2f140">
+  <material name="dark_grey">
+    <color rgba="0.2 0.2 0.2 1.0" />
+  </material>
+  <material name="light_grey">
+    <color rgba="0.4 0.4 0.4 1.0" />
+  </material>
+  <material name="red">
+    <color rgba="0.8 0.0 0.0 1.0" />
+  </material>
+  <material name="white">
+    <color rgba="0.9 0.9 0.9 1.0" />
+  </material>
+  <material name="yellow">
+    <color rgba="0.8 0.8 0.0 1.0" />
+  </material>
+  <material name="black">
+    <color rgba="0.15 0.15 0.15 1.0" />
+  </material>
+  <link name="front_rocker_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 1.5707963267948966" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/rocker.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <inertial>
+      <origin rpy="1.5707963267948966 0 1.5707963267948966" xyz="0 0 0" />
+      <mass value="10.267" />
+      <inertia ixx="0.0288" ixy="2.20484e-6" ixz="-1.3145e-5" iyy="0.4324" iyz="1.8944e-3" izz="0.4130" />
+    </inertial>
+  </link>
+  <joint name="front_rocker" type="revolute">
+    <parent link="axle_link" />
+    <child link="front_rocker_link" />
+    <origin rpy="0 0 0" xyz="0.319 0 0" />
+    <axis xyz="1 0 0" />
+    <limit effort="0" lower="-0.08726" upper="0.08726" velocity="0" />
+    <dynamics damping="20.0" friction="0.5" />
+  </joint>
+  <link name="front_left_wheel_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/wheel.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.079" radius="0.0759" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="2.3" />
+      <inertia ixx="3.3212e-3" ixy="0" ixz="0" iyy="6.6424e-3" iyz="0" izz="3.3212e-3" />
+    </inertial>
+  </link>
+  <joint name="front_left_wheel" type="continuous">
+    <parent link="front_rocker_link" />
+    <child link="front_left_wheel_link" />
+    <origin rpy="0 0 0" xyz="0 0.27549999999999997 0" />
+    <axis xyz="0 1 0" />
+  </joint>
+  <link name="front_right_wheel_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/wheel.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.079" radius="0.0759" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="2.3" />
+      <inertia ixx="3.3212e-3" ixy="0" ixz="0" iyy="6.6424e-3" iyz="0" izz="3.3212e-3" />
+    </inertial>
+  </link>
+  <joint name="front_right_wheel" type="continuous">
+    <parent link="front_rocker_link" />
+    <child link="front_right_wheel_link" />
+    <origin rpy="0 0 0" xyz="0 -0.27549999999999997 0" />
+    <axis xyz="0 1 0" />
+  </joint>
+  <link name="rear_rocker_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 1.5707963267948966" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/rocker.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <inertial>
+      <origin rpy="1.5707963267948966 0 1.5707963267948966" xyz="0 0 0" />
+      <mass value="10.267" />
+      <inertia ixx="0.0288" ixy="2.20484e-6" ixz="-1.3145e-5" iyy="0.4324" iyz="1.8944e-3" izz="0.4130" />
+    </inertial>
+  </link>
+  <joint name="rear_rocker" type="fixed">
+    <parent link="axle_link" />
+    <child link="rear_rocker_link" />
+    <origin rpy="0 0 0" xyz="-0.319 0 0" />
+    <axis xyz="1 0 0" />
+    <limit effort="0" velocity="0" />
+  </joint>
+  <link name="rear_left_wheel_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/wheel.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.079" radius="0.0759" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="2.3" />
+      <inertia ixx="3.3212e-3" ixy="0" ixz="0" iyy="6.6424e-3" iyz="0" izz="3.3212e-3" />
+    </inertial>
+  </link>
+  <joint name="rear_left_wheel" type="continuous">
+    <parent link="rear_rocker_link" />
+    <child link="rear_left_wheel_link" />
+    <origin rpy="0 0 0" xyz="0 0.27549999999999997 0" />
+    <axis xyz="0 1 0" />
+  </joint>
+  <link name="rear_right_wheel_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/wheel.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 0" />
+      <geometry>
+        <cylinder length="0.079" radius="0.0759" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <mass value="2.3" />
+      <inertia ixx="3.3212e-3" ixy="0" ixz="0" iyy="6.6424e-3" iyz="0" izz="3.3212e-3" />
+    </inertial>
+  </link>
+  <joint name="rear_right_wheel" type="continuous">
+    <parent link="rear_rocker_link" />
+    <child link="rear_right_wheel_link" />
+    <origin rpy="0 0 0" xyz="0 -0.27549999999999997 0" />
+    <axis xyz="0 1 0" />
+  </joint>
+  <link name="chassis_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/body.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/body-collision.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin rpy="1.5707963267948966 0 1.5707963267948966" xyz="0.012 0.002 0.067" />
+      <mass value="165.304" />
+      <inertia ixx="4.4744" ixy="0.03098" ixz="0.003647" iyy="7.1624" iyz="0.1228" izz="4.6155" />
+    </inertial>
+  </link>
+  <link name="base_link" />
+  <joint name="chassis_to_base_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="chassis_link" />
+    <child link="base_link" />
+  </joint>
+  <link name="riser_link">
+    <visual>
+      <origin rpy="0 0 0.7853981633974483" xyz="0 0 0.0275" />
+      <geometry>
+        <box size="0.493 0.493 0.055" />
+      </geometry>
+      <material name="light_grey" />
+    </visual>
+    <collision>
+      <origin rpy="0 0 0.7853981633974483" xyz="0 0 0.0275" />
+      <geometry>
+        <box size="0.493 0.493 0.055" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="riser_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0.22" />
+    <parent link="chassis_link" />
+    <child link="riser_link" />
+  </joint>
+  <joint name="right_side_cover_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="chassis_link" />
+    <child link="right_side_cover_link" />
+  </joint>
+  <joint name="left_side_cover_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="chassis_link" />
+    <child link="left_side_cover_link" />
+  </joint>
+  <link name="left_side_cover_link">
+    <visual>
+      <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/side-cover.stl" />
+      </geometry>
+      <material name="yellow" />
+    </visual>
+  </link>
+  <link name="right_side_cover_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/side-cover.stl" />
+      </geometry>
+      <material name="yellow" />
+    </visual>
+  </link>
+  <joint name="front_cover_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="chassis_link" />
+    <child link="front_cover_link" />
+  </joint>
+  <link name="front_cover_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/end-cover.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+  </link>
+  <joint name="rear_cover_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="chassis_link" />
+    <child link="rear_cover_link" />
+  </joint>
+  <link name="rear_cover_link">
+    <visual>
+      <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/end-cover.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+  </link>
+  <joint name="front_lights_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="chassis_link" />
+    <child link="front_lights_link" />
+  </joint>
+  <joint name="rear_lights_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="chassis_link" />
+    <child link="rear_lights_link" />
+  </joint>
+  <link name="front_lights_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/lights.stl" />
+      </geometry>
+      <material name="white" />
+    </visual>
+  </link>
+  <link name="rear_lights_link">
+    <visual>
+      <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/lights.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+  </link>
+  <joint name="top_link_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 -0.22000000000000003" />
+    <parent link="riser_link" />
+    <child link="top_link" />
+  </joint>
+  <link name="top_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/top.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/top.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="axle_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0.05" />
+    <parent link="chassis_link" />
+    <child link="axle_link" />
+  </joint>
+  <link name="axle_link">
+    <visual>
+      <origin rpy="0 1.5707963267948966 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ridgeback/meshes/axle.stl" />
+      </geometry>
+      <material name="black" />
+    </visual>
+  </link>
+  <link name="imu_link">
+    <inertial>
+      <mass value="0.001" />
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <inertia ixx="1e-09" ixy="0.0" ixz="0.0" iyy="1e-09" iyz="0.0" izz="1e-09" />
+    </inertial>
+  </link>
+  <joint name="imu_joint" type="fixed">
+    <parent link="chassis_link" />
+    <child link="imu_link" />
+    <origin rpy="0 0 0" xyz="0.2085 -0.2902 0.1681" />
+  </joint>
+  <link name="mid_mount" />
+  <joint name="mid_mount_joint" type="fixed">
+    <parent link="riser_link" />
+    <child link="mid_mount" />
+    <origin rpy="0 0 0" xyz="0 0 0.06" />
+  </joint>
+  <link name="ur_base_link" />
+  <link name="ur_base_link_inertia">
+    <visual>
+      <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ur10e/meshes/visual/base.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ur10e/meshes/collision/base.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="4.0" />
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <inertia ixx="0.0061063308908" ixy="0.0" ixz="0.0" iyy="0.0061063308908" iyz="0.0" izz="0.01125" />
+    </inertial>
+  </link>
+  <link name="ur_shoulder_link">
+    <visual>
+      <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ur10e/meshes/visual/shoulder.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="ur10e/meshes/collision/shoulder.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="7.369" />
+      <origin rpy="1.570796326794897 0 0" xyz="0.021 -0.027 0.0" />
+      <inertia ixx="0.03408" ixy="2e-05" ixz="-0.00425" iyy="0.03529" iyz="8e-05" izz="0.02156" />
+    </inertial>
+  </link>
+  <link name="ur_upper_arm_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 -1.5707963267948966" xyz="0 0 0.1762" />
+      <geometry>
+        <mesh filename="ur10e/meshes/visual/upperarm.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 -1.5707963267948966" xyz="0 0 0.1762" />
+      <geometry>
+        <mesh filename="ur10e/meshes/collision/upperarm.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="13.051" />
+      <origin rpy="0 0 0" xyz="-0.2327 0.0 0.158" />
+      <inertia ixx="0.02814" ixy="5e-05" ixz="-0.01561" iyy="0.77068" iyz="2e-05" izz="0.76943" />
+    </inertial>
+  </link>
+  <link name="ur_forearm_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 -1.5707963267948966" xyz="0 0 0.0393" />
+      <geometry>
+        <mesh filename="ur10e/meshes/visual/forearm.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 -1.5707963267948966" xyz="0 0 0.0393" />
+      <geometry>
+        <mesh filename="ur10e/meshes/collision/forearm.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="3.989" />
+      <origin rpy="0 0 0" xyz="-0.33155 0.0 0.068" />
+      <inertia ixx="0.01014" ixy="8e-05" ixz="0.00916" iyy="0.30928" iyz="0.0" izz="0.30646" />
+    </inertial>
+  </link>
+  <link name="ur_wrist_1_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 -0.135" />
+      <geometry>
+        <mesh filename="ur10e/meshes/visual/wrist1.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 0 -0.135" />
+      <geometry>
+        <mesh filename="ur10e/meshes/collision/wrist1.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="2.1" />
+      <origin rpy="1.570796326794897 0 0" xyz="0.0 -0.018 0.007" />
+      <inertia ixx="0.00296" ixy="-1e-05" ixz="0.0" iyy="0.00222" iyz="-0.00024" izz="0.00258" />
+    </inertial>
+  </link>
+  <link name="ur_wrist_2_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 -0.12" />
+      <geometry>
+        <mesh filename="ur10e/meshes/visual/wrist2.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 -0.12" />
+      <geometry>
+        <mesh filename="ur10e/meshes/collision/wrist2.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="1.98" />
+      <origin rpy="-1.570796326794897 0 0" xyz="0.0 0.018 -0.007" />
+      <inertia ixx="0.00296" ixy="-1e-05" ixz="0.0" iyy="0.00222" iyz="-0.00024" izz="0.00258" />
+    </inertial>
+  </link>
+  <link name="ur_wrist_3_link">
+    <visual>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 -0.0005 -0.1168" />
+      <geometry>
+        <mesh filename="ur10e/meshes/visual/wrist3.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.5707963267948966 0 0" xyz="0 -0.0005 -0.1168" />
+      <geometry>
+        <mesh filename="ur10e/meshes/collision/wrist3.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="0.615" />
+      <origin rpy="0 0 0" xyz="0.0 0.0 -0.026" />
+      <inertia ixx="0.0004" ixy="0.0" ixz="0.0" iyy="0.00041" iyz="0.0" izz="0.00034" />
+    </inertial>
+  </link>
+  <joint name="ur_base_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0" />
+    <parent link="mid_mount" />
+    <child link="ur_base_link" />
+  </joint>
+  <joint name="ur_base_link-base_link_inertia" type="fixed">
+    <parent link="ur_base_link" />
+    <child link="ur_base_link_inertia" />
+    <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+  </joint>
+  <joint name="ur_shoulder_pan_joint" type="revolute">
+    <parent link="ur_base_link_inertia" />
+    <child link="ur_shoulder_link" />
+    <origin rpy="0 0 0" xyz="0 0 0.1807" />
+    <axis xyz="0 0 1" />
+    <limit effort="330.0" lower="-6.283185307179586" upper="6.283185307179586" velocity="2.0943951023931953" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="ur_shoulder_lift_joint" type="revolute">
+    <parent link="ur_shoulder_link" />
+    <child link="ur_upper_arm_link" />
+    <origin rpy="1.570796327 0 0" xyz="0 0 0" />
+    <axis xyz="0 0 1" />
+    <limit effort="330.0" lower="-6.283185307179586" upper="6.283185307179586" velocity="2.0943951023931953" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="ur_elbow_joint" type="revolute">
+    <parent link="ur_upper_arm_link" />
+    <child link="ur_forearm_link" />
+    <origin rpy="0 0 0" xyz="-0.6127 0 0" />
+    <axis xyz="0 0 1" />
+    <limit effort="150.0" lower="-3.141592653589793" upper="3.141592653589793" velocity="3.141592653589793" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="ur_wrist_1_joint" type="revolute">
+    <parent link="ur_forearm_link" />
+    <child link="ur_wrist_1_link" />
+    <origin rpy="0 0 0" xyz="-0.57155 0 0.17415" />
+    <axis xyz="0 0 1" />
+    <limit effort="54.0" lower="-6.283185307179586" upper="6.283185307179586" velocity="3.141592653589793" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="ur_wrist_2_joint" type="revolute">
+    <parent link="ur_wrist_1_link" />
+    <child link="ur_wrist_2_link" />
+    <origin rpy="1.570796327 0 0" xyz="0 -0.11985 -2.458164590756244e-11" />
+    <axis xyz="0 0 1" />
+    <limit effort="54.0" lower="-6.283185307179586" upper="6.283185307179586" velocity="3.141592653589793" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="ur_wrist_3_joint" type="revolute">
+    <parent link="ur_wrist_2_link" />
+    <child link="ur_wrist_3_link" />
+    <origin rpy="1.570796326589793 3.141592653589793 3.141592653589793" xyz="0 0.11655 -2.390480459346185e-11" />
+    <axis xyz="0 0 1" />
+    <limit effort="54.0" lower="-6.283185307179586" upper="6.283185307179586" velocity="3.141592653589793" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <link name="ur_ft_frame" />
+  <joint name="ur_wrist_3_link-ft_frame" type="fixed">
+    <parent link="ur_wrist_3_link" />
+    <child link="ur_ft_frame" />
+    <origin rpy="3.141592653589793 0 0" xyz="0 0 0" />
+  </joint>
+  <link name="ur_base" />
+  <joint name="ur_base_link-base_fixed_joint" type="fixed">
+    <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
+    <parent link="ur_base_link" />
+    <child link="ur_base" />
+  </joint>
+  <link name="ur_flange" />
+  <joint name="ur_wrist_3-flange" type="fixed">
+    <parent link="ur_wrist_3_link" />
+    <child link="ur_flange" />
+    <origin rpy="0 -1.5707963267948966 -1.5707963267948966" xyz="0 0 0" />
+  </joint>
+  <link name="ur_tool0" />
+  <joint name="ur_flange-tool0" type="fixed">
+    <origin rpy="1.5707963267948966 0 1.5707963267948966" xyz="0 0 0" />
+    <parent link="ur_flange" />
+    <child link="ur_tool0" />
+  </joint>
+  <joint name="gripper_ur_to_robotiq_joint" type="fixed">
+    <parent link="ur_tool0" />
+    <child link="gripper_ur_to_robotiq_link" />
+    <origin rpy="0 0 0.0" xyz="0 0 0" />
+  </joint>
+  <link name="gripper_ur_to_robotiq_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/ur_to_robotiq_adapter.dae" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/ur_to_robotiq_adapter.stl" />
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="0.01" />
+      <origin xyz="0 0 0" />
+      <inertia ixx="0.000044" ixy="0.0" ixz="0.0" iyy="0.000027" iyz="0.0" izz="0.000027" />
+    </inertial>
+  </link>
+  <joint name="gripper_gripper_side_joint" type="fixed">
+    <parent link="gripper_ur_to_robotiq_link" />
+    <child link="gripper_mount_link" />
+    <origin rpy="0 0 0" xyz="0 0 0.011" />
+  </joint>
+  <link name="gripper_mount_link" />
+  <link name="gripper_robotiq_base_link" />
+  <joint name="gripper_robotiq_base_joint" type="fixed">
+    <parent link="gripper_mount_link" />
+    <child link="gripper_robotiq_base_link" />
+    <origin rpy="0 0 1.5707963267948966" xyz="0 0 0" />
+  </joint>
+  <link name="gripper_robotiq_140_base_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="8.625E-08 -4.6583E-06 0.03145" />
+      <mass value="0.22652" />
+      <inertia ixx="0.00020005" ixy="-4.2442E-10" ixz="-2.9069E-10" iyy="0.00017832" iyz="-3.4402E-08" izz="0.00013478" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_base_link.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.1 0.1 0.1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_base_link.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="gripper_robotiq_140_base_joint" type="fixed">
+    <parent link="gripper_robotiq_base_link" />
+    <child link="gripper_robotiq_140_base_link" />
+    <origin rpy="0 0 0" xyz="0 0 0" />
+  </joint>
+  <link name="gripper_left_outer_knuckle">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-0.000200000000003065 0.0199435877845359 0.0292245259211331" />
+      <mass value="0.00853198276973456" />
+      <inertia ixx="2.89328108496468E-06" ixy="-1.57935047237397E-19" ixz="-1.93980378593255E-19" iyy="1.86719750325683E-06" iyz="-1.21858577871576E-06" izz="1.21905238907251E-06" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_outer_knuckle.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.792156862745098 0.819607843137255 0.933333333333333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_outer_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_left_outer_finger">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.00030115855001899 0.0373907951953854 -0.0208027427000385" />
+      <mass value="0.022614240507152" />
+      <inertia ixx="1.52518312458174E-05" ixy="9.76583423954399E-10" ixz="-5.43838577022588E-10" iyy="6.17694243867776E-06" iyz="6.78636130740228E-06" izz="1.16494917907219E-05" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_outer_finger.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.1 0.1 0.1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_outer_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_left_inner_finger">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.000299999999999317 0.0160078233491243 -0.0136945669206257" />
+      <mass value="0.0104003125914103" />
+      <inertia ixx="2.71909453810972E-06" ixy="1.35402465472579E-21" ixz="-7.1817349065269E-22" iyy="7.69100314106116E-07" iyz="6.74715432769696E-07" izz="2.30315190420171E-06" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_inner_finger.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.1 0.1 0.1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_inner_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_left_inner_finger_pad">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <box size="0.027 0.065 0.0075" />
+      </geometry>
+      <material name="">
+        <color rgba="0.9 0.9 0.9 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <box size="0.03 0.07 0.0075" />
+      </geometry>
+      <material name="">
+        <color rgba="0.9 0.0 0.0 1" />
+      </material>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="0.005" />
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6" />
+    </inertial>
+  </link>
+  <link name="gripper_left_inner_knuckle">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.000123011831763771 0.0507850843201817 0.00103968640075166" />
+      <mass value="0.0271177346495152" />
+      <inertia ixx="2.61910379223783E-05" ixy="-2.43616858946494E-07" ixz="-6.37789906117123E-09" iyy="2.8270243746167E-06" iyz="-5.37200748039765E-07" izz="2.83695868220296E-05" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_inner_knuckle.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.1 0.1 0.1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_inner_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_right_outer_knuckle">
+    <inertial>
+      <origin rpy="0 0 0" xyz="-0.000200000000003065 0.0199435877845359 0.0292245259211331" />
+      <mass value="0.00853198276973456" />
+      <inertia ixx="2.89328108496468E-06" ixy="-1.57935047237397E-19" ixz="-1.93980378593255E-19" iyy="1.86719750325683E-06" iyz="-1.21858577871576E-06" izz="1.21905238907251E-06" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_outer_knuckle.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.792156862745098 0.819607843137255 0.933333333333333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_outer_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_right_outer_finger">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.00030115855001899 0.0373907951953854 -0.0208027427000385" />
+      <mass value="0.022614240507152" />
+      <inertia ixx="1.52518312458174E-05" ixy="9.76583423954399E-10" ixz="-5.43838577022588E-10" iyy="6.17694243867776E-06" iyz="6.78636130740228E-06" izz="1.16494917907219E-05" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_outer_finger.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.1 0.1 0.1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_outer_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_right_inner_finger">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.000299999999999317 0.0160078233491243 -0.0136945669206257" />
+      <mass value="0.0104003125914103" />
+      <inertia ixx="2.71909453810972E-06" ixy="1.35402465472579E-21" ixz="-7.1817349065269E-22" iyy="7.69100314106116E-07" iyz="6.74715432769696E-07" izz="2.30315190420171E-06" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_inner_finger.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.1 0.1 0.1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_inner_finger.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_right_inner_finger_pad">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <box size="0.027 0.065 0.0075" />
+      </geometry>
+      <material name="">
+        <color rgba="0.9 0.9 0.9 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <box size="0.03 0.07 0.0075" />
+      </geometry>
+      <material name="">
+        <color rgba="0.9 0.0 0.0 1" />
+      </material>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="0.005" />
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6" />
+    </inertial>
+  </link>
+  <link name="gripper_right_inner_knuckle">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0.000123011831763771 0.0507850843201817 0.00103968640075166" />
+      <mass value="0.0271177346495152" />
+      <inertia ixx="2.61910379223783E-05" ixy="-2.43616858946494E-07" ixz="-6.37789906117123E-09" iyy="2.8270243746167E-06" iyz="-5.37200748039765E-07" izz="2.83695868220296E-05" />
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/visual/robotiq_2f_140_inner_knuckle.stl" />
+      </geometry>
+      <material name="">
+        <color rgba="0.1 0.1 0.1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin rpy="0 0 0" xyz="0 0 0" />
+      <geometry>
+        <mesh filename="robotiq_2f_140/meshes/collision/robotiq_2f_140_inner_knuckle.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="gripper_finger_joint" type="revolute">
+    <origin rpy="2.2957963267948966 0 0" xyz="0 -0.030601 0.054905" />
+    <parent link="gripper_robotiq_140_base_link" />
+    <child link="gripper_left_outer_knuckle" />
+    <axis xyz="-1 0 0" />
+    <limit effort="1000" lower="0" upper="0.7" velocity="2.0" />
+  </joint>
+  <joint name="gripper_left_outer_finger_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0.01821998610742 0.0260018192872234" />
+    <parent link="gripper_left_outer_knuckle" />
+    <child link="gripper_left_outer_finger" />
+    <axis xyz="1 0 0" />
+  </joint>
+  <joint name="gripper_left_inner_knuckle_joint" type="revolute">
+    <origin rpy="2.2957963267948966 0 0.0" xyz="0 -0.0127 0.06142" />
+    <parent link="gripper_robotiq_140_base_link" />
+    <child link="gripper_left_inner_knuckle" />
+    <axis xyz="1 0 0" />
+    <limit effort="1000" lower="-0.8757" upper="0.8757" velocity="2.0" />
+    <mimic joint="gripper_finger_joint" multiplier="-1" offset="0" />
+  </joint>
+  <joint name="gripper_left_inner_finger_joint" type="revolute">
+    <origin rpy="-0.725 0 0" xyz="0 0.0817554015893473 -0.0282203446692936" />
+    <parent link="gripper_left_outer_finger" />
+    <child link="gripper_left_inner_finger" />
+    <axis xyz="1 0 0" />
+    <limit effort="1000" lower="-0.8757" upper="0.8757" velocity="2.0" />
+    <mimic joint="gripper_finger_joint" multiplier="1" offset="0" />
+  </joint>
+  <joint name="gripper_left_inner_finger_pad_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0.0457554015893473 -0.0272203446692936" />
+    <parent link="gripper_left_inner_finger" />
+    <child link="gripper_left_inner_finger_pad" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="gripper_right_outer_knuckle_joint" type="revolute">
+    <origin rpy="2.2957963267948966 0 3.141592653589793" xyz="0 0.030601 0.054905" />
+    <parent link="gripper_robotiq_140_base_link" />
+    <child link="gripper_right_outer_knuckle" />
+    <axis xyz="1 0 0" />
+    <limit effort="1000" lower="-0.725" upper="0.725" velocity="2.0" />
+    <mimic joint="gripper_finger_joint" multiplier="-1" offset="0" />
+  </joint>
+  <joint name="gripper_right_outer_finger_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0.01821998610742 0.0260018192872234" />
+    <parent link="gripper_right_outer_knuckle" />
+    <child link="gripper_right_outer_finger" />
+    <axis xyz="1 0 0" />
+  </joint>
+  <joint name="gripper_right_inner_knuckle_joint" type="revolute">
+    <origin rpy="2.2957963267948966 0 -3.141592653589793" xyz="0 0.0127 0.06142" />
+    <parent link="gripper_robotiq_140_base_link" />
+    <child link="gripper_right_inner_knuckle" />
+    <axis xyz="1 0 0" />
+    <limit effort="1000" lower="-0.8757" upper="0.8757" velocity="2.0" />
+    <mimic joint="gripper_finger_joint" multiplier="-1" offset="0" />
+  </joint>
+  <joint name="gripper_right_inner_finger_joint" type="revolute">
+    <origin rpy="-0.725 0 0" xyz="0 0.0817554015893473 -0.0282203446692936" />
+    <parent link="gripper_right_outer_finger" />
+    <child link="gripper_right_inner_finger" />
+    <axis xyz="1 0 0" />
+    <limit effort="1000" lower="-0.8757" upper="0.8757" velocity="2.0" />
+    <mimic joint="gripper_finger_joint" multiplier="1" offset="0" />
+  </joint>
+  <joint name="gripper_right_inner_finger_pad_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0.0457554015893473 -0.0272203446692936" />
+    <parent link="gripper_right_inner_finger" />
+    <child link="gripper_right_inner_finger_pad" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <link name="gripper_center" />
+  <joint name="robotiq_140_to_gripper_center" type="fixed">
+    <parent link="gripper_robotiq_140_base_link" />
+    <child link="gripper_center" />
+    <origin xyz="0 0 0.198" rpy="0 0 0" />
+  </joint>
+</robot>

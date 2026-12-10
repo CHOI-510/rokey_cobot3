@@ -334,17 +334,55 @@ def create_long_bar(stage, prim_path: str, pos: np.ndarray, size: np.ndarray, ma
     return bar_prim
 
 
-def anchor_fixed_root_joint(stage, robot_root_path: str, base_pos: np.ndarray):
-    """URDF 임포트 로봇의 root_joint가 월드(body0 없음)에 묶여 있으면 목표 base_pos로 앵커 이동."""
-    from pxr import Gf, Usd, UsdPhysics
+def spawn_fixed_robot(stage, rig_path: str, robot_path: str, usd_path: Path, base_pos: np.ndarray):
+    """부모 Xform(rig_path)을 base_pos로 이동시키고, 내부 고정 베이스 root_joint를 월드 base_pos에 앵커링."""
+    from isaacsim.core.utils.stage import add_reference_to_stage
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
-    root = stage.GetPrimAtPath(robot_root_path)
-    for prim in Usd.PrimRange(root):
+    rig = UsdGeom.Xform.Define(stage, rig_path)
+    rig.AddTranslateOp().Set(Gf.Vec3d(*base_pos.tolist()))
+
+    add_reference_to_stage(usd_path=str(usd_path), prim_path=robot_path)
+    robot_prim = stage.GetPrimAtPath(robot_path)
+    UsdGeom.Xformable(robot_prim).SetResetXformStack(False)
+
+    # base_link prim 탐색
+    base_link_prim = None
+    for prim in Usd.PrimRange(robot_prim):
+        if prim.GetName() == "base_link" and prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            base_link_prim = prim
+            break
+
+    # URDF 임포트 시 생성된 root_joint(FixedJoint)의 월드 앵커를 base_pos로 명시 보정
+    anchored = False
+    for prim in Usd.PrimRange(robot_prim):
         if prim.IsA(UsdPhysics.FixedJoint):
             fj = UsdPhysics.FixedJoint(prim)
-            if len(fj.GetBody0Rel().GetTargets()) == 0:
+            b0 = fj.GetBody0Rel().GetTargets()
+            b1 = fj.GetBody1Rel().GetTargets()
+            is_root_joint = (
+                "root" in prim.GetName().lower()
+                or len(b0) == 0
+                or len(b1) == 0
+                or (base_link_prim is not None and (base_link_prim.GetPath() in b0 or base_link_prim.GetPath() in b1))
+            )
+            if is_root_joint and base_link_prim is not None:
+                print(
+                    f"[INFO] root_joint 보정: {prim.GetPath()} "
+                    f"(기존 body0={b0}, body1={b1}) -> world {base_pos.tolist()}"
+                )
+                fj.GetBody0Rel().SetTargets([])
+                fj.GetBody1Rel().SetTargets([Sdf.Path(base_link_prim.GetPath())])
                 fj.GetLocalPos0Attr().Set(Gf.Vec3f(*base_pos.tolist()))
                 fj.GetLocalRot0Attr().Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+                fj.GetLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, 0.0))
+                fj.GetLocalRot1Attr().Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+                anchored = True
+                break
+
+    if not anchored:
+        print(f"[WARN] {robot_path} 아래에서 root_joint를 찾지 못했습니다.")
+    return base_link_prim
 
 
 def find_ee_rigid_body_prim(stage, robot_root_path: str):
@@ -404,10 +442,10 @@ def attach_grasp_joint(
 
     joint.CreateBody0Rel().SetTargets([Sdf.Path(ee_prim.GetPath())])
     joint.CreateBody1Rel().SetTargets([Sdf.Path(bar_prim.GetPath())])
-    joint.CreateLocalPos0Attr().Set(Gf.Vec3f(p0[0], p0[1], p0[2]))
-    joint.CreateLocalRot0Attr().Set(Gf.Quatf(q0.GetReal(), q0.GetImaginary()))
-    joint.CreateLocalPos1Attr().Set(Gf.Vec3f(p1[0], p1[1], p1[2]))
-    joint.CreateLocalRot1Attr().Set(Gf.Quatf(q1.GetReal(), q1.GetImaginary()))
+    joint.CreateLocalPos0Attr().Set(Gf.Vec3f(float(p0[0]), float(p0[1]), float(p0[2])))
+    joint.CreateLocalRot0Attr().Set(Gf.Quatf(q0))
+    joint.CreateLocalPos1Attr().Set(Gf.Vec3f(float(p1[0]), float(p1[1]), float(p1[2])))
+    joint.CreateLocalRot1Attr().Set(Gf.Quatf(q1))
     # 두 Articulation이 하나의 강체를 공유하므로 반드시 Maximal-coordinate 루프 조인트로 설정
     joint.CreateExcludeFromArticulationAttr(True)
     joint.CreateCollisionEnabledAttr(False)
@@ -496,11 +534,10 @@ def run(simulation_app, args):
     import omni.usd
     from isaacsim.core.api import World
     from isaacsim.core.api.objects import VisualCuboid
-    from isaacsim.core.prims import SingleArticulation, SingleRigidPrim
-    from isaacsim.core.utils.stage import add_reference_to_stage
+    from isaacsim.core.prims import SingleArticulation, SingleXFormPrim
     from isaacsim.core.utils.types import ArticulationAction
     from isaacsim.core.utils.viewports import set_camera_view
-    from pxr import Gf, UsdPhysics
+    from pxr import UsdGeom, UsdPhysics
 
     # ============================================================
     # 1. 씬, 두 대의 M0609+RG2, 긴 물체 생성
@@ -528,27 +565,21 @@ def run(simulation_app, args):
     init_F_pos, init_F_rot = follower_solver.fk_world(INIT_ARM_RAD)
     init_bar_pos = 0.5 * (init_L_pos + init_F_pos)
 
-    # 두 로봇 USD 로드 및 고정 베이스(root_joint) 앵커 보정
-    add_reference_to_stage(usd_path=str(ROBOT_USD), prim_path="/World/Leader_M0609")
-    add_reference_to_stage(usd_path=str(ROBOT_USD), prim_path="/World/Follower_M0609")
-    anchor_fixed_root_joint(stage, "/World/Leader_M0609", LEADER_BASE_POS)
-    anchor_fixed_root_joint(stage, "/World/Follower_M0609", FOLLOWER_BASE_POS)
+    # 두 로봇을 각각 독립된 부모 Xform 아래에 배치 + 고정 베이스(root_joint) 월드 앵커 보정
+    leader_path = "/World/LeaderRig/m0609_rg2"
+    follower_path = "/World/FollowerRig/m0609_rg2"
+    leader_base_prim = spawn_fixed_robot(
+        stage, "/World/LeaderRig", leader_path, ROBOT_USD, LEADER_BASE_POS
+    )
+    follower_base_prim = spawn_fixed_robot(
+        stage, "/World/FollowerRig", follower_path, ROBOT_USD, FOLLOWER_BASE_POS
+    )
 
     leader = world.scene.add(
-        SingleArticulation(
-            prim_path="/World/Leader_M0609",
-            name="leader_m0609",
-            position=LEADER_BASE_POS,
-            orientation=BASE_QUAT_WXYZ,
-        )
+        SingleArticulation(prim_path=leader_path, name="leader_m0609")
     )
     follower = world.scene.add(
-        SingleArticulation(
-            prim_path="/World/Follower_M0609",
-            name="follower_m0609",
-            position=FOLLOWER_BASE_POS,
-            orientation=BASE_QUAT_WXYZ,
-        )
+        SingleArticulation(prim_path=follower_path, name="follower_m0609")
     )
 
     # 베이스 구분 표식: 파랑 = Leader, 초록 = Follower
@@ -571,11 +602,21 @@ def run(simulation_app, args):
         )
     )
 
-    # 긴 물체 생성
+    # 긴 물체 생성 (SingleXFormPrim으로 래핑해 Kinematic 상태 reset 시 PhysX 속도 경고 방지)
     bar_prim = create_long_bar(stage, "/World/LongBar", init_bar_pos, BAR_SIZE, args.bar_mass)
-    bar_rb = world.scene.add(SingleRigidPrim(prim_path="/World/LongBar", name="long_bar"))
+    bar_rb = world.scene.add(SingleXFormPrim(prim_path="/World/LongBar", name="long_bar"))
 
     world.reset()
+
+    # 실제 스폰된 베이스 위치 확인 출력
+    if leader_base_prim is not None and follower_base_prim is not None:
+        xcache = UsdGeom.XformCache()
+        l_base_w = xcache.GetLocalToWorldTransform(leader_base_prim).ExtractTranslation()
+        f_base_w = xcache.GetLocalToWorldTransform(follower_base_prim).ExtractTranslation()
+        print(
+            f"[INFO] 베이스 실제 위치: Leader={np.round(list(l_base_w), 3)}, "
+            f"Follower={np.round(list(f_base_w), 3)}"
+        )
 
     # 관절 인덱스 매핑
     l_arm = [leader.get_dof_index(f"joint_{i}") for i in range(1, 7)]
@@ -586,8 +627,8 @@ def run(simulation_app, args):
     f_finger = follower.get_dof_index("finger_joint")
     f_ctrl = np.array([*f_arm, f_finger])
 
-    leader_ee_prim = find_ee_rigid_body_prim(stage, "/World/Leader_M0609")
-    follower_ee_prim = find_ee_rigid_body_prim(stage, "/World/Follower_M0609")
+    leader_ee_prim = find_ee_rigid_body_prim(stage, leader_path)
+    follower_ee_prim = find_ee_rigid_body_prim(stage, follower_path)
     print(f"[INFO] 끝단 강체 탐색 완료: Leader={leader_ee_prim.GetPath()}, Follower={follower_ee_prim.GetPath()}")
 
     def set_initial_state():
@@ -611,8 +652,6 @@ def run(simulation_app, args):
 
         UsdPhysics.RigidBodyAPI(bar_prim).GetKinematicEnabledAttr().Set(True)
         bar_rb.set_world_pose(position=init_bar_pos, orientation=BASE_QUAT_WXYZ)
-        bar_rb.set_linear_velocity(np.zeros(3))
-        bar_rb.set_angular_velocity(np.zeros(3))
 
     set_initial_state()
 

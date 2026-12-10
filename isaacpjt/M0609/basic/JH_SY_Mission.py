@@ -1,13 +1,18 @@
 """랜덤 색상 큐브를 촬영하고 /color_id에 따라 분류한다.
 
-ROS 2 Jazzy 환경을 불러온 뒤 isaac_python JH_SY_Mission.py로 실행한다.
+시스템에 ROS 2 Jazzy가 설치된 환경에서 isaac_python JH_SY_Mission.py로 실행한다.
 /rgb가 발행되면 /color_id에 std_msgs/msg/Int32로 파랑 1 또는 초록 2를 보낸다.
 실행 시 --blue 또는 --green을 주면 탐지 자세로 이동해 해당 색상을 촬영하고 bags/에 저장한다.
 """
 
 import argparse
+import base64
+import json
+import os
+import queue
 import random
-from datetime import datetime
+import subprocess
+from threading import Thread
 from pathlib import Path
 
 def parse_capture_color(argv=None):
@@ -49,13 +54,6 @@ from isaacsim.robot.manipulators.grippers import ParallelGripper
 from isaacsim.robot.manipulators.manipulators import SingleManipulator
 from isaacsim.sensors.camera import Camera
 from pxr import Gf
-import rclpy
-import rosbag2_py
-from rclpy.qos import DurabilityPolicy, QoSProfile
-from rclpy.serialization import serialize_message
-from sensor_msgs.msg import Image
-from std_msgs.msg import Int32
-
 ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 HOME_DEG = [0, 0, 90, 0, 90, 0]
@@ -65,10 +63,7 @@ DETECTION_SETTLE_FRAMES = 5
 PICK_DEG = [0, 18, 101, 0, 61, 0]        # 큐브를 집는 자세 (정면 0 deg)
 DROP_YAW_DEG = {1: -45, 2: 45}
 CUBE_COLORS = {1: (0.0, 0.0, 1.0), 2: (0.0, 1.0, 0.0)}
-COLOR_NAMES = {1: "blue", 2: "green"}
-RGB_TOPIC = "/rgb"
 CAMERA_POSITION = (0.95, 0.0, 0.60)
-BAG_ROOT = Path(__file__).resolve().parents[3] / "bags"
 
 CUBE_POSITION = np.array([0.45, 0.0, 0.02575])  # 로봇 정면 (m)
 CUBE_SIZE = 0.0515                               # 큐브 한 변 (m)
@@ -92,38 +87,40 @@ def sort_steps(color_id):
     ]
 
 
-def open_rgb_bag(color_id):
-    BAG_ROOT.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    path = BAG_ROOT / f"color_sort_{COLOR_NAMES[color_id]}_{timestamp}"
-    writer = rosbag2_py.SequentialWriter()
-    writer.open(
-        rosbag2_py.StorageOptions(uri=str(path), storage_id="mcap"),
-        rosbag2_py.ConverterOptions("cdr", "cdr"),
+def start_ros_worker():
+    env = os.environ.copy()
+    for name in ("PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "LD_PRELOAD",
+                 "AMENT_PREFIX_PATH", "COLCON_PREFIX_PATH", "CMAKE_PREFIX_PATH"):
+        env.pop(name, None)
+    worker_path = Path(__file__).with_name("jh_sy_mission_ros.py")
+    process = subprocess.Popen(
+        ["/bin/bash", "-c",
+         'source "/opt/ros/${ROS_DISTRO:-jazzy}/setup.bash" && exec /usr/bin/python3 -u "$1"',
+         "mission-ros", str(worker_path)],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
-    writer.create_topic(
-        rosbag2_py.TopicMetadata(
-            name=RGB_TOPIC, type="sensor_msgs/msg/Image", serialization_format="cdr", id=0,
-        )
-    )
-    print(f"RGB bag: {path}", flush=True)
-    return writer
+    messages = queue.SimpleQueue()
+
+    def read_messages():
+        for line in process.stdout:
+            messages.put(line.rstrip())
+
+    Thread(target=read_messages, daemon=True).start()
+    return process, messages
 
 
-def capture_rgb(camera, stamp):
+def capture_rgb(camera):
     rgba = camera.get_rgba()
     if rgba is None or not rgba.size:
         return None
 
     rgb = np.ascontiguousarray(rgba[:, :, :3], dtype=np.uint8)
     height, width = rgb.shape[:2]
-    message = Image(
-        height=height, width=width, encoding="rgb8", step=width * 3,
-        data=rgb.tobytes(),
-    )
-    message.header.stamp = stamp
-    message.header.frame_id = "pregrasp_camera_optical"
-    return message
+    return {
+        "height": height,
+        "width": width,
+        "rgb": base64.b64encode(rgb.tobytes()).decode("ascii"),
+    }
 
 
 # ------------------------------------------------------------
@@ -301,24 +298,9 @@ controller = StepController(
 # ============================================================
 # 3. 메인 루프 (창이 열려 있는 동안 한 프레임씩 진행)
 # ============================================================
-rclpy.init()
-node = rclpy.create_node("color_sort_mission")
-publisher = node.create_publisher(
-    Image, RGB_TOPIC, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
-)
+ros_worker, ros_messages = start_ros_worker()
+ros_ready = False
 image_sent = False
-
-
-def receive_color(message):
-    if capture_color is not None or not image_sent or controller.steps:
-        return
-    if message.data != task.color_id:
-        node.get_logger().warning("큐브 색상에 맞는 /color_id를 기다립니다 (파랑 1, 초록 2).")
-        return
-    controller.steps = sort_steps(message.data)
-
-
-subscription = node.create_subscription(Int32, "/color_id", receive_color, 10)
 last_step = 0
 reset_needed = False
 settle_frames = 0
@@ -330,9 +312,21 @@ detection_action = ArticulationAction(
 print("큐브 탐지 자세로 이동합니다.", flush=True)
 
 try:
-    while simulation_app.is_running() and rclpy.ok():
+    while simulation_app.is_running():
         world.step(render=True)
-        rclpy.spin_once(node, timeout_sec=0)
+        while not ros_messages.empty():
+            event, _, value = ros_messages.get_nowait().partition(" ")
+            if event == "ready":
+                ros_ready = True
+            elif event == "bag":
+                print(f"RGB bag 저장 완료: {value}", flush=True)
+            elif event == "color" and capture_color is None and image_sent and not controller.steps:
+                if int(value) == task.color_id:
+                    controller.steps = sort_steps(int(value))
+                else:
+                    print("큐브 색상에 맞는 /color_id를 기다립니다.", flush=True)
+        if ros_worker.poll() is not None:
+            raise RuntimeError(f"ROS 2 프로세스 종료 (코드 {ros_worker.returncode}). 위 ROS 오류를 확인하세요.")
 
         if world.is_stopped():
             reset_needed = True
@@ -358,19 +352,15 @@ try:
             settle_frames += 1
             if settle_frames < DETECTION_SETTLE_FRAMES:
                 continue
-            now = node.get_clock().now()
-            image = capture_rgb(camera, now.to_msg())
+            if not ros_ready:
+                continue
+            image = capture_rgb(camera)
             if image is None:
                 continue
-            if capture_color is not None and not bag_saved:
-                writer = open_rgb_bag(task.color_id)
-                try:
-                    writer.write(RGB_TOPIC, serialize_message(image), now.nanoseconds)
-                finally:
-                    writer.close()
-                bag_saved = True
-                print("탐지 자세에서 RGB bag 저장 완료. 창을 닫으면 종료합니다.", flush=True)
-            publisher.publish(image)
+            image["bag_color"] = None if bag_saved else capture_color
+            ros_worker.stdin.write(json.dumps(image) + "\n")
+            ros_worker.stdin.flush()
+            bag_saved = capture_color is not None
             image_sent = True
             if capture_color is None:
                 print("/rgb 발행 완료. /color_id 대기 중", flush=True)
@@ -392,6 +382,15 @@ try:
             if controller.is_done():
                 print("분류 완료", flush=True)
 finally:
-    node.destroy_node()
-    rclpy.try_shutdown()
-    simulation_app.close()
+    try:
+        try:
+            ros_worker.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            ros_worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            ros_worker.terminate()
+            ros_worker.wait()
+    finally:
+        simulation_app.close()

@@ -6,13 +6,16 @@
 """
 
 import argparse
+import asyncio
 import base64
 import json
 import os
 import queue
 import random
 import subprocess
+from tempfile import TemporaryDirectory
 from threading import Thread
+from uuid import uuid4
 from pathlib import Path
 
 def parse_capture_color(argv=None):
@@ -48,12 +51,13 @@ from isaacsim.core.api import World
 from isaacsim.core.api.controllers import BaseController
 from isaacsim.core.api.objects import DynamicCuboid, VisualCuboid
 from isaacsim.core.api.tasks import BaseTask
-from isaacsim.core.utils.stage import add_reference_to_stage
+from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage
 from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.robot.manipulators.grippers import ParallelGripper
 from isaacsim.robot.manipulators.manipulators import SingleManipulator
-from isaacsim.sensors.camera import Camera
-from pxr import Gf
+from omni.kit.viewport.utility import capture_viewport_to_file, get_active_viewport
+from PIL import Image as PillowImage
+from pxr import Gf, UsdGeom
 ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 HOME_DEG = [0, 0, 90, 0, 90, 0]
@@ -109,18 +113,16 @@ def start_ros_worker():
     return process, messages
 
 
-def capture_rgb(camera):
-    rgba = camera.get_rgba()
-    if rgba is None or not rgba.size:
-        return None
-
-    rgb = np.ascontiguousarray(rgba[:, :, :3], dtype=np.uint8)
-    height, width = rgb.shape[:2]
-    return {
-        "height": height,
-        "width": width,
-        "rgb": base64.b64encode(rgb.tobytes()).decode("ascii"),
-    }
+async def capture_rgb(viewport, output_path):
+    capture = capture_viewport_to_file(viewport, file_path=str(output_path))
+    await asyncio.wait_for(capture.wait_for_result(), timeout=15)
+    with PillowImage.open(output_path) as frame:
+        rgb = frame.convert("RGB")
+        return {
+            "height": rgb.height,
+            "width": rgb.width,
+            "rgb": base64.b64encode(rgb.tobytes()).decode("ascii"),
+        }
 
 
 # ------------------------------------------------------------
@@ -272,17 +274,18 @@ omni.kit.commands.execute(
 )
 task = PickEnvTask(name="pick_env")
 world.add_task(task)
-camera = world.scene.add(Camera("/World/PregraspCamera", resolution=(640, 480)))
 world.reset()
+camera_path = "/World/PregraspCamera"
+camera = UsdGeom.Camera.Define(get_current_stage(), camera_path)
 view = Gf.Matrix4d().SetLookAt(
-    Gf.Vec3d(*CAMERA_POSITION), Gf.Vec3d(*CUBE_POSITION), Gf.Vec3d(0.0, 0.0, 1.0),
+    Gf.Vec3d(*CAMERA_POSITION), Gf.Vec3d(*map(float, CUBE_POSITION)), Gf.Vec3d(0.0, 0.0, 1.0),
 )
-quat = view.GetInverse().ExtractRotationQuat()
-camera.set_world_pose(
-    position=np.array(CAMERA_POSITION),
-    orientation=np.array([quat.GetReal(), *quat.GetImaginary()]),
-    camera_axes="usd",
-)
+camera.AddTransformOp().Set(view.GetInverse())
+viewport = get_active_viewport()
+if viewport is None:
+    raise RuntimeError("RGB 촬영에 사용할 Isaac Sim 뷰포트가 없습니다.")
+viewport.camera_path = camera_path
+viewport.texture_resolution = (640, 480)
 
 params = task.get_params()
 robot_name = params["robot_name"]["value"]
@@ -305,11 +308,14 @@ last_step = 0
 reset_needed = False
 settle_frames = 0
 bag_saved = False
+capture_task = None
 detection_action = ArticulationAction(
     joint_positions=np.radians(DETECTION_DEG),
     joint_indices=arm,
 )
 print("큐브 탐지 자세로 이동합니다.", flush=True)
+
+capture_directory = TemporaryDirectory(prefix="jh_sy_rgb_")
 
 try:
     while simulation_app.is_running():
@@ -333,7 +339,11 @@ try:
         if not world.is_playing():
             continue
         if reset_needed:
+            if capture_task is not None:
+                capture_task.cancel()
+                capture_task = None
             world.reset()
+            viewport.camera_path = camera_path
             controller.reset()
             last_step = 0
             image_sent = False
@@ -354,9 +364,15 @@ try:
                 continue
             if not ros_ready:
                 continue
-            image = capture_rgb(camera)
-            if image is None:
+            if capture_task is None:
+                viewport.camera_path = camera_path
+                output_path = Path(capture_directory.name) / f"{uuid4().hex}.png"
+                capture_task = asyncio.ensure_future(capture_rgb(viewport, output_path))
                 continue
+            if not capture_task.done():
+                continue
+            image = capture_task.result()
+            capture_task = None
             image["bag_color"] = None if bag_saved else capture_color
             ros_worker.stdin.write(json.dumps(image) + "\n")
             ros_worker.stdin.flush()
@@ -393,4 +409,9 @@ finally:
             ros_worker.terminate()
             ros_worker.wait()
     finally:
-        simulation_app.close()
+        if capture_task is not None:
+            capture_task.cancel()
+        try:
+            simulation_app.close()
+        finally:
+            capture_directory.cleanup()

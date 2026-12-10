@@ -2,6 +2,7 @@
 
 시스템에 ROS 2 Jazzy가 설치된 환경에서 isaac_python JH_SY_Mission.py로 실행한다.
 /rgb가 발행되면 /color_id에 std_msgs/msg/Int32로 파랑 1 또는 초록 2를 보낸다.
+/rgb는 시뮬레이션이 재생되는 동안 계속 발행한다.
 실행 시 --blue 또는 --green을 주면 탐지 자세로 이동해 해당 색상을 촬영하고 bags/에 저장한다.
 """
 
@@ -27,13 +28,12 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--scene-usd", type=Path,
-        default=Path(__file__).resolve().parents[1] / "scenes" / "pick_place_cube_ros.usd",
         help="기존 /rgb 카메라 그래프가 저장된 USD",
     )
     parser.add_argument("--robot-prim", default="/World/m0609_rg2_d455")
     parser.add_argument("--cube-prim", default="/World/Cube")
     args = parser.parse_args(argv)
-    if not args.scene_usd.expanduser().is_file():
+    if args.scene_usd is not None and not args.scene_usd.expanduser().is_file():
         parser.error(f"USD 파일을 찾을 수 없습니다: {args.scene_usd}. --scene-usd로 경로를 지정하세요.")
     return args
 
@@ -51,8 +51,9 @@ def bridge_environment(env, roots):
                     continue
                 updated = env.copy()
                 updated["ROS_DISTRO"] = distro
-                updated["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
-                for key in ("LD_LIBRARY_PATH", "PYTHONPATH"):
+                if updated.get("RMW_IMPLEMENTATION") not in ("rmw_fastrtps_cpp", "rmw_cyclonedds_cpp"):
+                    updated["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
+                for key in ("LD_LIBRARY_PATH", "PYTHONPATH", "AMENT_PREFIX_PATH", "CMAKE_PREFIX_PATH"):
                     paths = [
                         path for path in env.get(key, "").split(os.pathsep)
                         if path and not path.startswith("/opt/ros/") and path != str(library)
@@ -66,7 +67,7 @@ def bridge_environment(env, roots):
 
 def prepare_ros_bridge():
     executable = Path(sys.executable)
-    roots = [*executable.parents, *executable.resolve().parents]
+    roots = [*executable.parents, *executable.resolve().parents, Path.home() / "isaacsim"]
     for key in ("ISAAC_PATH", "EXP_PATH"):
         if os.environ.get(key):
             path = Path(os.environ[key])
@@ -101,7 +102,7 @@ from isaacsim.core.api.materials import PreviewSurface
 from isaacsim.core.api.objects import DynamicCuboid, VisualCuboid
 from isaacsim.core.api.tasks import BaseTask
 from isaacsim.core.utils.extensions import enable_extension
-from isaacsim.core.utils.stage import get_current_stage, open_stage
+from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage, open_stage
 from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.robot.manipulators.grippers import ParallelGripper
 from isaacsim.robot.manipulators.manipulators import SingleManipulator
@@ -116,6 +117,10 @@ DETECTION_SETTLE_FRAMES = 5
 PICK_DEG = [0, 18, 101, 0, 61, 0]        # 큐브를 집는 자세 (정면 0 deg)
 DROP_YAW_DEG = {1: -45, 2: 45}
 CUBE_COLORS = {1: (0.0, 0.0, 1.0), 2: (0.0, 1.0, 0.0)}
+ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
+TOPIC_RGB = "/rgb"
+TOPIC_CAMERA_INFO = "/camera_info"
+TOPIC_CLOCK = "/clock"
 ROBOT_PRIM = args.robot_prim
 GRIPPER_PRIM = f"{ROBOT_PRIM}/gripper_body"
 
@@ -163,6 +168,105 @@ def start_ros_worker():
     return process, messages
 
 
+def find_color_camera(robot_prim: str, prefer="Color"):
+    """
+    로봇 아래 Camera 프림을 모두 찾아 출력하고, 이름에 prefer 가 들어간 것을 돌려준다.
+    (D455 에는 Color / Left / Right 등 카메라가 여러 개 있다)
+    """
+    import omni.usd
+    from pxr import Usd, UsdGeom
+
+    stage = omni.usd.get_context().get_stage()
+    root = stage.GetPrimAtPath(robot_prim)
+    if not root.IsValid():
+        raise RuntimeError(f"로봇 프림 없음: {robot_prim}")
+    cams = [p.GetPath().pathString for p in Usd.PrimRange(root) if p.IsA(UsdGeom.Camera)]
+    print("로봇의 카메라 프림:")
+    for c in cams:
+        print("   ", c)
+    for c in cams:
+        if prefer in c.rsplit("/", 1)[-1]:
+            return c
+    if not cams:
+        raise RuntimeError(f"{robot_prim} 아래에 Camera 프림이 없음")
+    print(f"[WARN] 이름에 '{prefer}' 가 든 카메라 없음 → 첫 번째 사용")
+    return cams[0]
+
+
+def rebuild_camera_graph(camera_prim, graph_path="/World/Graph/camera_graph", **kw):
+    """기존 그래프를 지우고 새로 만든다 — world.reset() 뒤 카메라 발행자가 끊기는 것 방지"""
+    from isaacsim.core.utils.prims import delete_prim, is_prim_path_valid
+
+    if is_prim_path_valid(graph_path):
+        delete_prim(graph_path)
+    build_camera_graph(camera_prim, graph_path=graph_path, **kw)
+
+
+def build_camera_graph(camera_prim: str, width=320, height=320, frame_skip=1,
+                       publish_clock=True, graph_path="/World/Graph/camera_graph"):
+    """
+    R2 의 Camera Graph 와 같은 구조. 멀티 PC 라 기본값을 가볍게 잡았다
+    (640×640 rgb8 = 프레임당 약 1.2 MB → 320×320, 2 프레임에 1번).
+    RGB 와 CameraInfo 만 발행한다 (색 판별에 depth 는 안 씀).
+    publish_clock=True 면 /clock (R1) 도 같은 그래프에서 발행 → bag 에 시뮬레이션 시간이 남는다.
+    """
+    import omni.graph.core as og
+
+    keys = og.Controller.Keys
+    nodes = [
+        ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+        ("RunOnce", "isaacsim.core.nodes.OgnIsaacRunOneSimulationFrame"),
+        ("RenderProduct", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
+        ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+        ("CameraInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
+        ("RGBPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
+    ]
+    clock_values, clock_connect = [], []
+    if publish_clock:
+        nodes += [
+            ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+            ("PublishClock", "isaacsim.ros2.bridge.ROS2PublishClock"),
+        ]
+        clock_values = [("PublishClock.inputs:topicName", TOPIC_CLOCK.lstrip("/"))]
+        clock_connect = [
+            ("OnPlaybackTick.outputs:tick", "PublishClock.inputs:execIn"),
+            ("ReadSimTime.outputs:simulationTime", "PublishClock.inputs:timeStamp"),
+            ("Context.outputs:context", "PublishClock.inputs:context"),
+        ]
+
+    og.Controller.edit(
+        {"graph_path": graph_path, "evaluator_name": "execution"},
+        {
+            keys.CREATE_NODES: nodes,
+            keys.SET_VALUES: clock_values + [
+                ("Context.inputs:useDomainIDEnvVar", True),
+                ("RenderProduct.inputs:cameraPrim", camera_prim),
+                ("RenderProduct.inputs:width", width),
+                ("RenderProduct.inputs:height", height),
+                ("RGBPublish.inputs:type", "rgb"),
+                ("RGBPublish.inputs:topicName", TOPIC_RGB.lstrip("/")),
+                ("RGBPublish.inputs:frameId", "Camera"),
+                ("RGBPublish.inputs:frameSkipCount", frame_skip),
+                ("CameraInfoPublish.inputs:topicName", TOPIC_CAMERA_INFO.lstrip("/")),
+                ("CameraInfoPublish.inputs:frameId", "Camera"),
+                ("CameraInfoPublish.inputs:frameSkipCount", frame_skip),
+            ],
+            keys.CONNECT: [
+                ("OnPlaybackTick.outputs:tick", "RunOnce.inputs:execIn"),
+                ("RunOnce.outputs:step", "RenderProduct.inputs:execIn"),
+                ("RenderProduct.outputs:execOut", "RGBPublish.inputs:execIn"),
+                ("RenderProduct.outputs:execOut", "CameraInfoPublish.inputs:execIn"),
+                ("RenderProduct.outputs:renderProductPath", "RGBPublish.inputs:renderProductPath"),
+                ("RenderProduct.outputs:renderProductPath", "CameraInfoPublish.inputs:renderProductPath"),
+                ("Context.outputs:context", "RGBPublish.inputs:context"),
+                ("Context.outputs:context", "CameraInfoPublish.inputs:context"),
+            ] + clock_connect,
+        },
+    )
+    print(f"Camera Graph 생성: {graph_path} ({width}×{height}, skip {frame_skip}"
+          f"{', /clock' if publish_clock else ''})")
+
+
 # ------------------------------------------------------------
 # (가) Task: 로봇(팔 + 그리퍼)과 큐브가 놓인 환경
 # ------------------------------------------------------------
@@ -171,6 +275,9 @@ class PickEnvTask(BaseTask):
 
     def set_up_scene(self, scene):
         super().set_up_scene(scene)
+        if args.scene_usd is None:
+            scene.add_default_ground_plane()
+            add_reference_to_stage(str(ROBOT_USD), ROBOT_PRIM)
         stage = get_current_stage()
         if not stage.GetPrimAtPath(GRIPPER_PRIM).IsValid():
             raise RuntimeError(f"USD에서 그리퍼를 찾을 수 없습니다: {GRIPPER_PRIM}. --robot-prim을 확인하세요.")
@@ -305,10 +412,11 @@ bridge_name = "isaacsim.ros2.bridge"
 enable_extension(bridge_name)
 simulation_app.update()
 extensions = omni.kit.app.get_app().get_extension_manager()
-scene_path = args.scene_usd.expanduser().resolve()
-if not open_stage(str(scene_path)):
-    raise RuntimeError(f"USD를 열 수 없습니다: {scene_path}")
-print(f"기존 카메라 그래프가 있는 USD 로드: {scene_path}", flush=True)
+if args.scene_usd is not None:
+    scene_path = args.scene_usd.expanduser().resolve()
+    if not open_stage(str(scene_path)):
+        raise RuntimeError(f"USD를 열 수 없습니다: {scene_path}")
+    print(f"기존 카메라 그래프가 있는 USD 로드: {scene_path}", flush=True)
 
 world = World(
     stage_units_in_meters=1.0,
@@ -337,7 +445,6 @@ controller = StepController(
 # ============================================================
 # 3. 메인 루프 (창이 열려 있는 동안 한 프레임씩 진행)
 # ============================================================
-ros_worker, ros_messages = start_ros_worker()
 ros_ready = False
 image_sent = False
 last_step = 0
@@ -347,12 +454,17 @@ bag_saved = False
 bridge_failed = not extensions.is_extension_enabled(bridge_name)
 if bridge_failed:
     print("ROS 2 Bridge가 실행되지 않았습니다. 시작 로그를 확인하세요.", file=sys.stderr, flush=True)
+camera_prim = None
+if not bridge_failed and args.scene_usd is None:
+    camera_prim = find_color_camera(ROBOT_PRIM)
+    build_camera_graph(camera_prim)
 image_requested = False
 detection_action = ArticulationAction(
     joint_positions=np.radians(DETECTION_DEG),
     joint_indices=arm,
 )
 print("큐브 탐지 자세로 이동합니다.", flush=True)
+ros_worker, ros_messages = start_ros_worker()
 
 try:
     while simulation_app.is_running():
@@ -382,6 +494,8 @@ try:
             continue
         if reset_needed:
             world.reset()
+            if camera_prim is not None:
+                rebuild_camera_graph(camera_prim)
             controller.reset()
             last_step = 0
             image_sent = False
@@ -402,7 +516,7 @@ try:
             if settle_frames < DETECTION_SETTLE_FRAMES:
                 continue
             if ros_ready and not image_requested and not bridge_failed:
-                print("탐지 자세 도달. 기존 USD의 /rgb 대기 중", flush=True)
+                print("탐지 자세 도달. /rgb 프레임 대기 중", flush=True)
                 bag_color = 0 if bag_saved or capture_color is None else capture_color
                 ros_worker.stdin.write(f"{bag_color}\n")
                 ros_worker.stdin.flush()

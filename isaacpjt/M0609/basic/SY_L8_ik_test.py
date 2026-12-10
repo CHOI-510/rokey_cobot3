@@ -1,4 +1,4 @@
-"""[L8 연습] IK 로 L7 Pick and Place 구현:
+"""[L8 연습] IK 로 L7 Pick and Place 구현 (그리퍼 파지 동작 반영):
 - Pick 위치: (0.45, 0.20)
 - Place 위치: (0.45, -0.25)
 - 목표 위치와 자세로 IK 를 계산해 팔 관절 각도를 구한다.
@@ -34,39 +34,48 @@ DESCRIPTION_PATH = f"{M0609_DIR}/descriptor/m0609_robot_description.yaml"
 
 # 로봇 관절 및 TCP
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
-GRIPPER_JOINTS = ["gripper_finger1_joint"]  # USD 관절명에 맞게 필요시 확인/수정
 HOME_DEG = [0, 0, 90, 0, 90, 0]
 TCP_FRAME = "gripper_center"
 
-# Pick & Place 좌표 및 높이 설정 (필요시 L7 큐브 크기/높이에 맞게 조정)
+# Pick & Place 좌표 및 높이 설정
 PICK_XY = (0.45, 0.20)
 PLACE_XY = (0.45, -0.25)
 
-CUBE_SIZE = 0.05       # 큐브 한 변 길이 (m) -> 바닥 위 놓일 때 중심 z ≈ 0.025 m
-GRASP_Z = 0.030        # 파지/내려놓기 목표 z (m)
-LIFT_Z = 0.175         # 들어 올리기 / 옆으로 이동 시 z (m)
+CUBE_SIZE = 0.05       # 큐브 한 변 길이 (m) -> 바닥 위 놓일 때 중심 z = 0.025 m
+GRASP_Z = 0.025        # 큐브 중심 높이에 맞춰 손가락이 큐브 측면을 감싸도록 설정 (필요시 0.020~0.032 조절)
+LIFT_Z = 0.175         # 들어 올리기 / 이동 시 z (m)
 
-# 위에서 수직으로 내려다보는 접근 자세 (roll=180, pitch=0, yaw=0)
+# 위에서 수직 접근 자세 (roll=180, pitch=0, yaw=0)
 ROLL_DEG = 180
 PITCH_DEG = 0
 YAW_DEG = 0
 APPROACH_ORIENT = euler_angles_to_quat(np.radians([ROLL_DEG, PITCH_DEG, YAW_DEG]))
 
-# 그리퍼 열림/닫힘 목표값 (rad)
+# 그리퍼 열림 / 닫힘 목표값 (rad) - 닫힘 방향이 반대면 부호(-0.65 등)를 반대로 조정
 GRIPPER_OPEN = 0.00
 GRIPPER_CLOSE = 0.65
 
 
-# ============================================================
-# 3. L7 스타일 Task / StepController / STEPS 정의
-# ============================================================
+def find_gripper_dof_indices(robot: SingleArticulation, arm_indices: list[int]) -> list[int]:
+    """팔(arm) 관절을 제외한 그리퍼 관련 DOF 인덱스를 찾는다."""
+    arm_set = set(arm_indices)
+    keywords = ("finger", "gripper", "rg2", "knuckle", "jaw")
+    matched = [
+        i for i, name in enumerate(robot.dof_names)
+        if i not in arm_set and any(k in name.lower() for k in keywords)
+    ]
+    if matched:
+        return matched
+    # 키워드로 못 찾은 경우 팔 관절 외 남은 DOF 반환
+    return [i for i in range(robot.num_dof) if i not in arm_set]
+
+
 class PickPlaceTask:
     def __init__(self, pick_xy=PICK_XY, place_xy=PLACE_XY, cube_size=CUBE_SIZE):
         self.pick_xy = pick_xy
         self.place_xy = place_xy
         self.cube_size = cube_size
         self.cube = None
-        self.place_marker = None
 
     def setup_scene(self, world: World):
         add_reference_to_stage(usd_path=ROBOT_USD, prim_path="/World/m0609_rg2_d455")
@@ -81,11 +90,12 @@ class PickPlaceTask:
                 position=np.array([self.pick_xy[0], self.pick_xy[1], self.cube_size / 2.0]),
                 scale=np.array([self.cube_size] * 3),
                 size=1.0,
+                mass=0.05,
                 color=np.array([0.0, 0.2, 1.0]),
             )
         )
 
-        self.place_marker = world.scene.add(
+        world.scene.add(
             VisualCuboid(
                 prim_path="/World/PlaceMarker",
                 name="place_marker",
@@ -108,11 +118,9 @@ class PickPlaceTask:
 
 
 def build_ik_waypoints(ik_solver: LulaKinematicsSolver, warm_start_rad: np.ndarray):
-    """목표 위치와 자세로부터 IK 관절 각도(rad)를 계산한다."""
     px, py = PICK_XY
     lx, ly = PLACE_XY
 
-    # Pick & Place 주요 웨이포인트 (자세 4개를 직접 쓰지 않고 IK로 산출)
     waypoints = {
         "above_pick": np.array([px, py, LIFT_Z]),
         "at_pick": np.array([px, py, GRASP_Z]),
@@ -132,20 +140,20 @@ def build_ik_waypoints(ik_solver: LulaKinematicsSolver, warm_start_rad: np.ndarr
         if not success:
             raise RuntimeError(f"IK 실패: '{name}' 목표 위치 {pos} 에 도달할 해를 찾지 못했습니다.")
         ik_joints[name] = q_sol
-        seed = q_sol  # 연속적인 자세 유지를 위해 이전 해를 다음 warm_start로 활용
+        seed = q_sol
 
     return ik_joints
 
 
 STEPS = [
-    {"name": "큐브 위로", "target_key": "above_pick", "gripper": GRIPPER_OPEN, "hold_sec": 0.30},
-    {"name": "내려가기", "target_key": "at_pick", "gripper": GRIPPER_OPEN, "hold_sec": 0.30},
-    {"name": "그리퍼 닫기", "target_key": "at_pick", "gripper": GRIPPER_CLOSE, "hold_sec": 0.90},
-    {"name": "들어 올리기", "target_key": "above_pick", "gripper": GRIPPER_CLOSE, "hold_sec": 0.35},
-    {"name": "옆으로 옮기기", "target_key": "above_place", "gripper": GRIPPER_CLOSE, "hold_sec": 0.45},
-    {"name": "내려놓기", "target_key": "at_place", "gripper": GRIPPER_CLOSE, "hold_sec": 0.30},
+    {"name": "큐브 위로", "target_key": "above_pick", "gripper": GRIPPER_OPEN, "hold_sec": 0.40},
+    {"name": "내려가기", "target_key": "at_pick", "gripper": GRIPPER_OPEN, "hold_sec": 0.50},
+    {"name": "그리퍼 닫기", "target_key": "at_pick", "gripper": GRIPPER_CLOSE, "hold_sec": 1.00},
+    {"name": "들어 올리기", "target_key": "above_pick", "gripper": GRIPPER_CLOSE, "hold_sec": 0.50},
+    {"name": "옆으로 옮기기", "target_key": "above_place", "gripper": GRIPPER_CLOSE, "hold_sec": 0.60},
+    {"name": "내려놓기", "target_key": "at_place", "gripper": GRIPPER_CLOSE, "hold_sec": 0.50},
     {"name": "그리퍼 열기", "target_key": "at_place", "gripper": GRIPPER_OPEN, "hold_sec": 0.90},
-    {"name": "올라가기", "target_key": "above_place", "gripper": GRIPPER_OPEN, "hold_sec": 0.35},
+    {"name": "올라가기", "target_key": "above_place", "gripper": GRIPPER_OPEN, "hold_sec": 0.45},
 ]
 
 
@@ -165,12 +173,6 @@ class StepController:
         self.total_elapsed = 0.0
         self.done = False
 
-    @property
-    def current_step(self):
-        if self.done:
-            return None
-        return self.steps[self.step_idx]
-
     def update(self, dt=None):
         step_dt = self.dt if dt is None else dt
         if self.done:
@@ -185,20 +187,20 @@ class StepController:
             self.step_idx += 1
             if self.step_idx >= len(self.steps):
                 self.done = True
-            return True  # 현재 단계 완료 이벤트
+            return True
         return False
 
     def get_action(self, arm_indices, gripper_indices, num_dof):
         joint_pos = np.zeros(num_dof)
         if self.done:
             joint_pos[arm_indices] = self.ik_joints["above_place"]
-            if len(gripper_indices) > 0:
+            if gripper_indices:
                 joint_pos[gripper_indices] = GRIPPER_OPEN
             return ArticulationAction(joint_positions=joint_pos)
 
         cur = self.steps[self.step_idx]
         joint_pos[arm_indices] = self.ik_joints[cur["target_key"]]
-        if len(gripper_indices) > 0:
+        if gripper_indices:
             joint_pos[gripper_indices] = cur["gripper"]
         return ArticulationAction(joint_positions=joint_pos)
 
@@ -213,15 +215,11 @@ omni.kit.commands.execute("SetLightingMenuModeCommand", lighting_mode="Default")
 task = PickPlaceTask(pick_xy=PICK_XY, place_xy=PLACE_XY, cube_size=CUBE_SIZE)
 robot = task.setup_scene(world)
 world.reset()
-for i, name in enumerate(robot.dof_names):
-    print(f"DOF {i}: {name}")
-    
+
+print("전체 DOF 목록:", list(enumerate(robot.dof_names)))
 arm = [robot.get_dof_index(name) for name in ARM_JOINTS]
-gripper = [
-    robot.get_dof_index(name)
-    for name in GRIPPER_JOINTS
-    if name in robot.dof_names
-]
+gripper = find_gripper_dof_indices(robot, arm)
+print("선택된 그리퍼 DOF 인덱스/이름:", [(i, robot.dof_names[i]) for i in gripper])
 
 ik_solver = LulaKinematicsSolver(
     robot_description_path=DESCRIPTION_PATH,
@@ -239,7 +237,7 @@ dt = 1.0 / 60.0
 controller = StepController(STEPS, ik_joints, dt=dt)
 
 # ============================================================
-# 5. 메인 루프 (L7 스타일 진행 및 완료/리셋)
+# 5. 메인 루프
 # ============================================================
 finished_printed = False
 post_done_time = 0.0
@@ -253,13 +251,13 @@ while simulation_app.is_running():
 
     step_finished = controller.update(dt=dt)
     cube_pos, _ = task.cube.get_world_pose()
-    grip_val = float(robot.get_joint_positions()[gripper[0]]) if len(gripper) > 0 else 0.0
+    grip_val = float(robot.get_joint_positions()[gripper[0]]) if gripper else 0.0
 
     if step_finished:
         finished_step = STEPS[controller.step_idx - 1]
         print(
             f"시각 {controller.total_elapsed:4.2f} s | {finished_step['name']} 끝"
-            f" | 그리퍼 {grip_val:4.2f} rad"
+            f" | 그리퍼 {grip_val:5.2f} rad"
             f" | 큐브 x {cube_pos[0]:5.2f} y {cube_pos[1]:5.2f} z {cube_pos[2]:5.3f} m"
         )
 

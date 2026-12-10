@@ -18,7 +18,8 @@ import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import (HistoryPolicy, QoSProfile, ReliabilityPolicy,
+                       qos_profile_sensor_data)
 from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import Image
 from std_msgs.msg import Int32, String
@@ -86,7 +87,10 @@ class ColorDetector(Node):
         self.declare_parameter("stable_frames", 3)      # 같은 판정이 연속 몇 프레임이면 확정
         self.declare_parameter("image_timeout", 1.0)    # 이 시간(s) 영상 없으면 none
 
-        self.create_subscription(Image, TOPIC_RGB, self.on_image, qos_profile_sensor_data)
+        self.declare_parameter("qos", "auto")           # auto | reliable | best_effort
+        self.image_sub = None
+        self._wait_ticks = 0
+        self._sub_timer = self.create_timer(0.5, self.setup_image_sub)
         self.create_subscription(String, TOPIC_SORTER_STATE, self.on_state, 10)
         self.pub = self.create_publisher(Int32, TOPIC_COLOR_ID, 10)
         self.create_timer(1.0 / PUBLISH_HZ, self.publish_result)
@@ -99,6 +103,33 @@ class ColorDetector(Node):
         self.sorter_state = "-"
         self.get_logger().info(f"구독 {TOPIC_RGB} → 발행 {TOPIC_COLOR_ID} ({PUBLISH_HZ:.0f} Hz)"
                                f"{' | 화면 표시' if show else ''}")
+
+    def setup_image_sub(self):
+        """
+        /rgb 발행자의 QoS 를 보고 구독 QoS 를 정한다.
+        영상 1장(320x320 rgb8 ≈ 300 KB)은 네트워크에서 여러 조각으로 나뉜다.
+        best_effort 는 조각 하나만 잃어도 프레임 전체를 버려서, 다른 PC 에서는 한 장도 못 받을 수 있다.
+        발행자가 reliable 이면 reliable(최신 1장) 로 받아 재전송을 쓴다.
+        """
+        mode = self.get_parameter("qos").value
+        pubs = self.get_publishers_info_by_topic(TOPIC_RGB)
+        if mode == "auto" and not pubs:
+            self._wait_ticks += 1
+            if self._wait_ticks % 6 == 1:
+                self.get_logger().warn(f"{TOPIC_RGB} 발행자를 아직 못 찾음 (ros2 topic info {TOPIC_RGB} -v 로 확인)")
+            return
+        if mode == "auto":
+            pub_rel = pubs[0].qos_profile.reliability
+            mode = "reliable" if pub_rel == ReliabilityPolicy.RELIABLE else "best_effort"
+            self.get_logger().info(f"{TOPIC_RGB} 발행자 {len(pubs)}개, 발행 QoS={pub_rel.name}")
+        if mode == "reliable":
+            qos = QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
+                             history=HistoryPolicy.KEEP_LAST, depth=1)
+        else:
+            qos = qos_profile_sensor_data
+        self.image_sub = self.create_subscription(Image, TOPIC_RGB, self.on_image, qos)
+        self.get_logger().info(f"{TOPIC_RGB} 구독 시작 (QoS: {mode})")
+        self._sub_timer.cancel()
 
     def on_image(self, msg: Image):
         try:
@@ -158,6 +189,13 @@ class ColorDetector(Node):
         self.pub.publish(Int32(data=int(self.confirmed)))
 
     def health_check(self):
+        if self.image_sub is None:
+            return
+        n = self.image_count - getattr(self, "_last_count", 0)
+        self._last_count = self.image_count
+        if self.image_count > 0:
+            self.get_logger().info(f"수신 {n / 3.0:.1f} 장/s | 현재 판정 {COLOR_NAMES[self.confirmed]}",
+                                   throttle_duration_sec=9.0)
         if self.image_count == 0:
             self.get_logger().warn(
                 f"아직 {TOPIC_RGB} 수신 없음 → Isaac Play 상태? 두 PC ROS_DOMAIN_ID 같음? "

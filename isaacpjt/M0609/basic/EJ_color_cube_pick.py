@@ -257,6 +257,17 @@ class ColorLink:
         rclpy.spin_once(self.node, timeout_sec=0.0)
         if self.state and time.monotonic() - self._last_state_pub > 1.0:
             self._publish_state()       # 1 Hz heartbeat — PC B 에서 echo 로 확인
+            self._report_endpoints()
+
+    def _report_endpoints(self):
+        """/rgb 발행자, /color_id 발행자 수가 바뀔 때만 출력 — 네트워크 문제와 그래프 문제를 구분"""
+        now = (len(self.node.get_publishers_info_by_topic(TOPIC_RGB)),
+               len(self.node.get_publishers_info_by_topic(TOPIC_COLOR_ID)))
+        if now != getattr(self, "_endpoints", None):
+            self._endpoints = now
+            rgb, cid = now
+            print(f"[ROS] {TOPIC_RGB} 발행자 {rgb}개{'' if rgb else ' ← Camera Graph 가 발행 안 함'} | "
+                  f"{TOPIC_COLOR_ID} 발행자 {cid}개{'' if cid else ' ← PC B 감지 노드 안 보임'}")
 
     def set_state(self, state: str):
         if state != self.state:
@@ -320,6 +331,15 @@ def find_color_camera(robot_prim: str, prefer="Color"):
         raise RuntimeError(f"{robot_prim} 아래에 Camera 프림이 없음")
     print(f"[WARN] 이름에 '{prefer}' 가 든 카메라 없음 → 첫 번째 사용")
     return cams[0]
+
+
+def rebuild_camera_graph(camera_prim, graph_path="/World/Graph/camera_graph", **kw):
+    """기존 그래프를 지우고 새로 만든다 — world.reset() 뒤 카메라 발행자가 끊기는 것 방지"""
+    from isaacsim.core.utils.prims import delete_prim, is_prim_path_valid
+
+    if is_prim_path_valid(graph_path):
+        delete_prim(graph_path)
+    build_camera_graph(camera_prim, graph_path=graph_path, **kw)
 
 
 def build_camera_graph(camera_prim: str, width=320, height=320, frame_skip=1,
@@ -549,8 +569,11 @@ while simulation_app.is_running():
         reset_needed = True
     if not world.is_playing():
         continue
-    if reset_needed:                       # Stop → Play: 처음부터
+    if reset_needed:                       # (첫) Play / Stop → Play: 처음부터
         world.reset()
+        # reset 이 ROS 카메라 발행자를 내려버리므로 그래프를 새로 만든다
+        rebuild_camera_graph(camera_prim, width=CAM_WIDTH, height=CAM_HEIGHT,
+                             frame_skip=CAM_FRAME_SKIP, publish_clock=True)
         controller.reset()
         link.cancel_detect()
         state, retry, reset_needed = STATE_SPAWN, 0, False

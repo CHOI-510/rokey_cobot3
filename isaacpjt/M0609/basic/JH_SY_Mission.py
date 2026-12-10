@@ -2,7 +2,7 @@
 
 ROS 2 Jazzy 환경을 불러온 뒤 isaac_python JH_SY_Mission.py로 실행한다.
 /rgb가 발행되면 /color_id에 std_msgs/msg/Int32로 파랑 1 또는 초록 2를 보낸다.
-실행 시 --blue 또는 --green을 주면 해당 색상을 촬영해 bags/에 저장하고 종료한다.
+실행 시 --blue 또는 --green을 주면 탐지 자세로 이동해 해당 색상을 촬영하고 bags/에 저장한다.
 """
 
 import argparse
@@ -15,11 +15,11 @@ def parse_capture_color(argv=None):
     colors = parser.add_mutually_exclusive_group()
     colors.add_argument(
         "--blue", dest="capture_color", action="store_const", const=1,
-        help="파란 큐브 RGB bag을 저장하고 종료",
+        help="파란 큐브 RGB bag을 저장",
     )
     colors.add_argument(
         "--green", dest="capture_color", action="store_const", const=2,
-        help="초록 큐브 RGB bag을 저장하고 종료",
+        help="초록 큐브 RGB bag을 저장",
     )
     return parser.parse_args(argv).capture_color
 
@@ -60,6 +60,8 @@ ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 HOME_DEG = [0, 0, 90, 0, 90, 0]
 ABOVE_DEG = [0, 12, 83, 0, 85, 0]        # 큐브 위 자세 (정면 0 deg)
+DETECTION_DEG = ABOVE_DEG  # 큐브 위에서 그리퍼를 열어 둔 탐지 자세
+DETECTION_SETTLE_FRAMES = 5
 PICK_DEG = [0, 18, 101, 0, 61, 0]        # 큐브를 집는 자세 (정면 0 deg)
 DROP_YAW_DEG = {1: -45, 2: 45}
 CUBE_COLORS = {1: (0.0, 0.0, 1.0), 2: (0.0, 1.0, 0.0)}
@@ -308,7 +310,7 @@ image_sent = False
 
 
 def receive_color(message):
-    if not image_sent or controller.steps:
+    if capture_color is not None or not image_sent or controller.steps:
         return
     if message.data != task.color_id:
         node.get_logger().warning("큐브 색상에 맞는 /color_id를 기다립니다 (파랑 1, 초록 2).")
@@ -320,6 +322,12 @@ subscription = node.create_subscription(Int32, "/color_id", receive_color, 10)
 last_step = 0
 reset_needed = False
 settle_frames = 0
+bag_saved = False
+detection_action = ArticulationAction(
+    joint_positions=np.radians(DETECTION_DEG),
+    joint_indices=arm,
+)
+print("큐브 탐지 자세로 이동합니다.", flush=True)
 
 try:
     while simulation_app.is_running() and rclpy.ok():
@@ -339,29 +347,36 @@ try:
             reset_needed = False
             print("reset 완료: 새 큐브로 다시 시작", flush=True)
 
+        observations = world.get_observations()
+        current_arm = observations[robot_name]["joint_positions"][arm]
         if not image_sent:
+            robot.apply_action(detection_action)
+            error_deg = np.max(np.abs(np.degrees(current_arm) - DETECTION_DEG))
+            if error_deg >= TOLERANCE_DEG:
+                settle_frames = 0
+                continue
             settle_frames += 1
-            if settle_frames < 5:
+            if settle_frames < DETECTION_SETTLE_FRAMES:
                 continue
             now = node.get_clock().now()
             image = capture_rgb(camera, now.to_msg())
             if image is None:
                 continue
-            if capture_color is not None:
+            if capture_color is not None and not bag_saved:
                 writer = open_rgb_bag(task.color_id)
                 try:
                     writer.write(RGB_TOPIC, serialize_message(image), now.nanoseconds)
                 finally:
                     writer.close()
+                bag_saved = True
+                print("탐지 자세에서 RGB bag 저장 완료. 창을 닫으면 종료합니다.", flush=True)
             publisher.publish(image)
-            if capture_color is not None:
-                print("/rgb 발행 및 bag 저장 완료", flush=True)
-                break
             image_sent = True
-            print("/rgb 발행 완료. /color_id 대기 중", flush=True)
+            if capture_color is None:
+                print("/rgb 발행 완료. /color_id 대기 중", flush=True)
 
-        observations = world.get_observations()
-        current_arm = observations[robot_name]["joint_positions"][arm]
+        if capture_color is not None:
+            continue
         action = controller.forward(current_arm)
         if action is not None:
             robot.apply_action(action)

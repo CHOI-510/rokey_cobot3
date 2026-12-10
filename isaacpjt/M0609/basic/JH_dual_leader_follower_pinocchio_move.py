@@ -45,7 +45,7 @@ EE_FRAME_NAME = "gripper_center"
 WHEEL_RADIUS = 0.07
 CHASSIS_Z = 0.14
 DECK_Z = 0.24
-CHASSIS_SIZE = np.array([0.48, 0.44, 0.20], dtype=float)
+CHASSIS_SIZE = np.array([0.48, 0.44, 0.18], dtype=float)
 CHASSIS_MASS = 55.0  # 무거운 AMR 베이스 (범퍼 지지 및 턱 통과 시 전복 방지)
 
 # 가로 대형: 진행 방향(+X) 기준 오른쪽(-Y) = Leader, 왼쪽(+Y) = Follower
@@ -346,12 +346,13 @@ def create_mobile_manipulator(
     from isaacsim.core.utils.stage import add_reference_to_stage
     from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
 
-    # 1. 최상위 컨테이너 (ArticulationRootAPI 적용)
+    # 1. 최상위 컨테이너 Xform (ArticulationRootAPI는 여기에 두지 않고 Chassis 강체에 직접 적용!)
+    #    * 컨테이너 Xform에 두면 PhysX 휴리스틱이 관절이 많은 gripper_body를 루트로 오인해
+    #      팔을 구부릴 때 차체가 공중으로 180도 뒤집히는 문제가 발생함!
     root_xf = UsdGeom.Xform.Define(stage, root_path)
     root_xf.AddTranslateOp().Set(Gf.Vec3d(float(init_xy[0]), float(init_xy[1]), 0.0))
-    UsdPhysics.ArticulationRootAPI.Apply(root_xf.GetPrim())
 
-    # 2. 이동형 섀시 (Dynamic RigidBody, Z/Roll/Pitch 자유)
+    # 2. 이동형 섀시 (Dynamic RigidBody + ArticulationRootAPI 직접 적용 -> 확실한 Floating Root!)
     chassis_path = f"{root_path}/Chassis"
     chassis_xf = UsdGeom.Xform.Define(stage, chassis_path)
     chassis_xf.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, CHASSIS_Z))
@@ -359,6 +360,7 @@ def create_mobile_manipulator(
 
     rb = UsdPhysics.RigidBodyAPI.Apply(chassis_prim)
     rb.CreateRigidBodyEnabledAttr(True)
+    UsdPhysics.ArticulationRootAPI.Apply(chassis_prim)
     mass_api = UsdPhysics.MassAPI.Apply(chassis_prim)
     mass_api.CreateMassAttr(CHASSIS_MASS)
     mass_api.CreateCenterOfMassAttr(Gf.Vec3f(0.0, 0.0, -0.05))  # 저중심으로 전복 방지
@@ -461,6 +463,7 @@ def create_mobile_manipulator(
     weld.CreateLocalRot0Attr().Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
     weld.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, 0.0))
     weld.CreateLocalRot1Attr().Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+    weld.CreateCollisionEnabledAttr(False)
 
     return chassis_prim, base_link_prim
 
@@ -736,10 +739,10 @@ def run(simulation_app, args):
     )
 
     leader = world.scene.add(
-        SingleArticulation(prim_path="/World/LeaderMobile", name="leader_mobile")
+        SingleArticulation(prim_path="/World/LeaderMobile/Chassis", name="leader_mobile")
     )
     follower = world.scene.add(
-        SingleArticulation(prim_path="/World/FollowerMobile", name="follower_mobile")
+        SingleArticulation(prim_path="/World/FollowerMobile/Chassis", name="follower_mobile")
     )
 
     bar_prim = create_long_bar(stage, "/World/LongBar", init_bar_pos, BAR_SIZE, args.bar_mass)
@@ -750,6 +753,10 @@ def run(simulation_app, args):
     # 초기 루트 월드 포즈 저장 (리셋 시 정확히 복구)
     init_leader_root_pos, init_leader_root_quat = leader.get_world_pose()
     init_follower_root_pos, init_follower_root_quat = follower.get_world_pose()
+    print(
+        f"[INFO] 섀시 루트 확인: Leader={np.round(init_leader_root_pos, 3)}, "
+        f"Follower={np.round(init_follower_root_pos, 3)}"
+    )
 
     # 관절 인덱스 매핑
     l_arm = [leader.get_dof_index(f"joint_{i}") for i in range(1, 7)]

@@ -413,12 +413,8 @@ def ensure_robot_usd(reimport: bool) -> Path:
 
     print(f"[INFO] URDF -> USD 자동 변환 시작: {URDF_PATH} -> {ROBOT_USD}")
     ext_mgr = omni.kit.app.get_app().get_extension_manager()
-    for ext_name in ("isaacsim.asset.importer.urdf", "omni.importer.urdf"):
-        if not ext_mgr.is_extension_enabled(ext_name):
-            try:
-                ext_mgr.set_extension_enabled_immediate(ext_name, True)
-            except Exception:
-                pass
+    if not ext_mgr.is_extension_enabled("isaacsim.asset.importer.urdf"):
+        ext_mgr.set_extension_enabled_immediate("isaacsim.asset.importer.urdf", True)
 
     status, import_config = omni.kit.commands.execute("URDFCreateImportConfig")
     if not status or import_config is None:

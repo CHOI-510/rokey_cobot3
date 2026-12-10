@@ -176,7 +176,7 @@
     <collision>
       <origin xyz="0 0 0" />
       <geometry>
-        <mesh filename="ridgeback/meshes/body-collision.stl" />
+        <mesh filename="ridgeback/meshes/body_collision.stl" />
       </geometry>
     </collision>
     <inertial>
@@ -225,7 +225,7 @@
     <visual>
       <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
       <geometry>
-        <mesh filename="ridgeback/meshes/side-cover.stl" />
+        <mesh filename="ridgeback/meshes/side_cover.stl" />
       </geometry>
       <material name="yellow" />
     </visual>
@@ -234,7 +234,7 @@
     <visual>
       <origin rpy="0 0 0" xyz="0 0 0" />
       <geometry>
-        <mesh filename="ridgeback/meshes/side-cover.stl" />
+        <mesh filename="ridgeback/meshes/side_cover.stl" />
       </geometry>
       <material name="yellow" />
     </visual>
@@ -248,7 +248,7 @@
     <visual>
       <origin rpy="0 0 0" xyz="0 0 0" />
       <geometry>
-        <mesh filename="ridgeback/meshes/end-cover.stl" />
+        <mesh filename="ridgeback/meshes/end_cover.stl" />
       </geometry>
       <material name="black" />
     </visual>
@@ -262,7 +262,7 @@
     <visual>
       <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
       <geometry>
-        <mesh filename="ridgeback/meshes/end-cover.stl" />
+        <mesh filename="ridgeback/meshes/end_cover.stl" />
       </geometry>
       <material name="black" />
     </visual>
@@ -486,7 +486,7 @@
     <parent link="mid_mount" />
     <child link="ur_base_link" />
   </joint>
-  <joint name="ur_base_link-base_link_inertia" type="fixed">
+  <joint name="ur_base_link_base_link_inertia" type="fixed">
     <parent link="ur_base_link" />
     <child link="ur_base_link_inertia" />
     <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
@@ -540,25 +540,25 @@
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="ur_ft_frame" />
-  <joint name="ur_wrist_3_link-ft_frame" type="fixed">
+  <joint name="ur_wrist_3_link_ft_frame" type="fixed">
     <parent link="ur_wrist_3_link" />
     <child link="ur_ft_frame" />
     <origin rpy="3.141592653589793 0 0" xyz="0 0 0" />
   </joint>
   <link name="ur_base" />
-  <joint name="ur_base_link-base_fixed_joint" type="fixed">
+  <joint name="ur_base_link_base_fixed_joint" type="fixed">
     <origin rpy="0 0 3.141592653589793" xyz="0 0 0" />
     <parent link="ur_base_link" />
     <child link="ur_base" />
   </joint>
   <link name="ur_flange" />
-  <joint name="ur_wrist_3-flange" type="fixed">
+  <joint name="ur_wrist_3_flange" type="fixed">
     <parent link="ur_wrist_3_link" />
     <child link="ur_flange" />
     <origin rpy="0 -1.5707963267948966 -1.5707963267948966" xyz="0 0 0" />
   </joint>
   <link name="ur_tool0" />
-  <joint name="ur_flange-tool0" type="fixed">
+  <joint name="ur_flange_tool0" type="fixed">
     <origin rpy="1.5707963267948966 0 1.5707963267948966" xyz="0 0 0" />
     <parent link="ur_flange" />
     <child link="ur_tool0" />

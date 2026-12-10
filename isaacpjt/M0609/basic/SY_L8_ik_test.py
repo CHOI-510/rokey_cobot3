@@ -213,7 +213,9 @@ omni.kit.commands.execute("SetLightingMenuModeCommand", lighting_mode="Default")
 task = PickPlaceTask(pick_xy=PICK_XY, place_xy=PLACE_XY, cube_size=CUBE_SIZE)
 robot = task.setup_scene(world)
 world.reset()
-
+for i, name in enumerate(robot.dof_names):
+    print(f"DOF {i}: {name}")
+    
 arm = [robot.get_dof_index(name) for name in ARM_JOINTS]
 gripper = [
     robot.get_dof_index(name)

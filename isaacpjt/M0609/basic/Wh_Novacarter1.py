@@ -29,8 +29,7 @@ WAYPOINTS = [
     (1.5, 1.0, 90.0),
 ]
 
-CAMERA_TOPIC = '/rgb'
-
+CAMERA_TOPIC = '/front_stereo_camera/left/image_raw'  # 카메라 영상 토픽
 REPEAT_COUNT = 1      # 0이면 무한 반복
 SETTLE_TIME = 1.0    # 도착 후 정지 대기 시간
 PHOTO_TIMEOUT = 10.0

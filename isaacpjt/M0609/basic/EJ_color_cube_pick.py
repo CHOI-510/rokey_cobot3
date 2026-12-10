@@ -146,6 +146,7 @@ STATE_PICK, STATE_PLACE, STATE_HOME = "PICK", "PLACE", "HOME"
 
 DETECT_STABLE_COUNT = 3     # DETECT 진입 후 같은 값이 연속 몇 번 와야 확정
 DETECT_TIMEOUT_SEC = 5.0    # 이 시간 안에 확정 못 하면 재시도
+DETECT_SETTLE_SEC = 0.5     # DETECT 진입 후 이 시간 동안 온 값은 버림 (팔 이동 중 화면으로 낸 판정)
 QUEUE_DEPTH = 10
 
 
@@ -244,6 +245,8 @@ class ColorLink:
     def _on_color(self, msg: Int32):
         if not self._detecting:
             return                      # DETECT 밖에서 온 값은 버린다 (오래된 판정 방지)
+        if time.monotonic() - self._detect_start < DETECT_SETTLE_SEC:
+            return                      # 자세 도착 직후 값은 이동 중 영상으로 판정한 것일 수 있음
         if msg.data == COLOR_NONE:
             self._candidate, self._count = COLOR_NONE, 0
             return
@@ -257,6 +260,17 @@ class ColorLink:
         rclpy.spin_once(self.node, timeout_sec=0.0)
         if self.state and time.monotonic() - self._last_state_pub > 1.0:
             self._publish_state()       # 1 Hz heartbeat — PC B 에서 echo 로 확인
+            self._report_endpoints()
+
+    def _report_endpoints(self):
+        """/rgb 발행자, /color_id 발행자 수가 바뀔 때만 출력 — 네트워크 문제와 그래프 문제를 구분"""
+        now = (len(self.node.get_publishers_info_by_topic(TOPIC_RGB)),
+               len(self.node.get_publishers_info_by_topic(TOPIC_COLOR_ID)))
+        if now != getattr(self, "_endpoints", None):
+            self._endpoints = now
+            rgb, cid = now
+            print(f"[ROS] {TOPIC_RGB} 발행자 {rgb}개{'' if rgb else ' ← Camera Graph 가 발행 안 함'} | "
+                  f"{TOPIC_COLOR_ID} 발행자 {cid}개{'' if cid else ' ← PC B 감지 노드 안 보임'}")
 
     def set_state(self, state: str):
         if state != self.state:
@@ -320,6 +334,15 @@ def find_color_camera(robot_prim: str, prefer="Color"):
         raise RuntimeError(f"{robot_prim} 아래에 Camera 프림이 없음")
     print(f"[WARN] 이름에 '{prefer}' 가 든 카메라 없음 → 첫 번째 사용")
     return cams[0]
+
+
+def rebuild_camera_graph(camera_prim, graph_path="/World/Graph/camera_graph", **kw):
+    """기존 그래프를 지우고 새로 만든다 — world.reset() 뒤 카메라 발행자가 끊기는 것 방지"""
+    from isaacsim.core.utils.prims import delete_prim, is_prim_path_valid
+
+    if is_prim_path_valid(graph_path):
+        delete_prim(graph_path)
+    build_camera_graph(camera_prim, graph_path=graph_path, **kw)
 
 
 def build_camera_graph(camera_prim: str, width=320, height=320, frame_skip=1,
@@ -441,7 +464,13 @@ class ColorSortTask(BaseTask):
         cube.set_world_pose(position=polar(angle), orientation=yaw_quat(angle))
         cube.set_linear_velocity(np.zeros(3))
         cube.set_angular_velocity(np.zeros(3))
+        for other in self._cubes:                 # 나머지 큐브는 카메라에 안 보이게 대기 위치로
+            if other != color:
+                self.park(other)
         return color, angle
+
+    def cube_position(self, color):
+        return self._cubes[color].get_world_pose()[0]
 
     def park(self, color):
         """감지 실패로 건너뛴 큐브를 대기 위치로 되돌림"""
@@ -536,7 +565,9 @@ def run_steps(current_arm):
 # ============================================================
 state = STATE_SPAWN
 answer, angle, color, retry = None, 0.0, COLOR_NONE, 0
-stats = {"cycle": 0, "correct": 0}
+stats = {"cycle": 0, "correct": 0, "picked": 0, "placed": 0}
+LIFT_CHECK_Z = CUBE_Z + 0.05     # 들어 올린 뒤 큐브가 이보다 높아야 집기 성공
+PLACE_TOL = 0.04                 # 마커 중심에서 이 거리(m) 안이면 놓기 성공
 reset_needed = False
 link.set_state(state)
 print("Play 를 누르면 시작합니다. PC B 에서 m0609_color_detector 를 켜 두세요.")
@@ -549,8 +580,11 @@ while simulation_app.is_running():
         reset_needed = True
     if not world.is_playing():
         continue
-    if reset_needed:                       # Stop → Play: 처음부터
+    if reset_needed:                       # (첫) Play / Stop → Play: 처음부터
         world.reset()
+        # reset 이 ROS 카메라 발행자를 내려버리므로 그래프를 새로 만든다
+        rebuild_camera_graph(camera_prim, width=CAM_WIDTH, height=CAM_HEIGHT,
+                             frame_skip=CAM_FRAME_SKIP, publish_clock=True)
         controller.reset()
         link.cancel_detect()
         state, retry, reset_needed = STATE_SPAWN, 0, False
@@ -594,17 +628,32 @@ while simulation_app.is_running():
 
     elif state == STATE_PICK:
         if run_steps(current_arm):
-            controller.start(steps_place(color))
-            state = STATE_PLACE
+            z = task.cube_position(answer)[2]
+            if z < LIFT_CHECK_Z:
+                print(f"[PICK] 집기 실패 — 큐브 z {z:.3f} m (기준 {LIFT_CHECK_Z:.3f}) → 큐브 치우고 홈")
+                controller.start([("그리퍼 열기", "gripper", "open")] + steps_home())
+                task.park(answer)
+                state = STATE_HOME
+            else:
+                stats["picked"] += 1
+                controller.start(steps_place(color))
+                state = STATE_PLACE
 
     elif state == STATE_PLACE:
         if run_steps(current_arm):
+            pos = task.cube_position(answer)
+            target = polar(MARKER_ANGLE[color])
+            err = float(np.linalg.norm(pos[:2] - target[:2]))
+            ok = err < PLACE_TOL
+            stats["placed"] += ok
+            print(f"[PLACE] {COLOR_NAMES[color]} 마커 {'성공' if ok else '벗어남'} — 오차 {err * 100:.1f} cm")
             controller.start(steps_home())
             state = STATE_HOME
 
     elif state == STATE_HOME:
         if run_steps(current_arm):
-            print(f"[결과] 감지 정확도 {stats['correct']}/{stats['cycle']}")
+            print(f"[결과] 감지 {stats['correct']}/{stats['cycle']} | 집기 {stats['picked']} | "
+                  f"놓기 {stats['placed']}")
             state = STATE_SPAWN
 
     link.set_state(state)

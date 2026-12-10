@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Thread
 
 import rclpy
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from std_msgs.msg import Int32
 
@@ -40,9 +40,6 @@ def save_bag(image, timestamp, color):
 def main():
     rclpy.init()
     node = rclpy.create_node("color_sort_mission")
-    publisher = node.create_publisher(
-        Image, RGB_TOPIC, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
-    )
     bag_color = None
 
     def receive_image(image):
@@ -53,11 +50,10 @@ def main():
             path = save_bag(image, node.get_clock().now().nanoseconds, bag_color)
             print(f"bag {path}", flush=True)
         bag_color = None
-        publisher.publish(image)
         print("image", flush=True)
 
     rgb_subscription = node.create_subscription(
-        Image, "/mission/camera_rgb", receive_image, qos_profile_sensor_data,
+        Image, RGB_TOPIC, receive_image, qos_profile_sensor_data,
     )
     color_subscription = node.create_subscription(
         Int32, "/color_id", lambda msg: print(f"color {msg.data}", flush=True), 10,

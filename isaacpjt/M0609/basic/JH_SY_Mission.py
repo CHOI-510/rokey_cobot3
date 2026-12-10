@@ -11,11 +11,10 @@ import queue
 import random
 import subprocess
 import sys
-import traceback
 from threading import Thread
 from pathlib import Path
 
-def parse_capture_color(argv=None):
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     colors = parser.add_mutually_exclusive_group()
     colors.add_argument(
@@ -26,7 +25,17 @@ def parse_capture_color(argv=None):
         "--green", dest="capture_color", action="store_const", const=2,
         help="초록 큐브 RGB bag을 저장",
     )
-    return parser.parse_args(argv).capture_color
+    parser.add_argument(
+        "--scene-usd", type=Path,
+        default=Path(__file__).resolve().parents[1] / "scenes" / "pick_place_cube_ros.usd",
+        help="기존 /rgb 카메라 그래프가 저장된 USD",
+    )
+    parser.add_argument("--robot-prim", default="/World/m0609_rg2_d455")
+    parser.add_argument("--cube-prim", default="/World/Cube")
+    args = parser.parse_args(argv)
+    if not args.scene_usd.expanduser().is_file():
+        parser.error(f"USD 파일을 찾을 수 없습니다: {args.scene_usd}. --scene-usd로 경로를 지정하세요.")
+    return args
 
 
 def bridge_environment(env, roots):
@@ -68,7 +77,8 @@ def prepare_ros_bridge():
         os.execve(sys.executable, [sys.executable, *sys.argv], env)
 
 
-capture_color = parse_capture_color()
+args = parse_args()
+capture_color = args.capture_color
 prepare_ros_bridge()
 
 
@@ -83,23 +93,21 @@ simulation_app = SimulationApp({"headless": False})
 # 2. Isaac 모듈 import (앱을 켠 뒤에)
 # ============================================================
 import numpy as np
-import omni.graph.core as og
 import omni.kit.app
 import omni.kit.commands
 from isaacsim.core.api import World
 from isaacsim.core.api.controllers import BaseController
+from isaacsim.core.api.materials import PreviewSurface
 from isaacsim.core.api.objects import DynamicCuboid, VisualCuboid
 from isaacsim.core.api.tasks import BaseTask
 from isaacsim.core.utils.extensions import enable_extension
-from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage
+from isaacsim.core.utils.stage import get_current_stage, open_stage
 from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.robot.manipulators.grippers import ParallelGripper
 from isaacsim.robot.manipulators.manipulators import SingleManipulator
-from pxr import Sdf, Usd, UsdGeom
 
 print(f"Isaac Sim NumPy: {np.__version__} ({np.__file__})", flush=True)
 
-ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 HOME_DEG = [0, 0, 90, 0, 90, 0]
 ABOVE_DEG = [0, 12, 83, 0, 85, 0]        # 큐브 위 자세 (정면 0 deg)
@@ -108,8 +116,8 @@ DETECTION_SETTLE_FRAMES = 5
 PICK_DEG = [0, 18, 101, 0, 61, 0]        # 큐브를 집는 자세 (정면 0 deg)
 DROP_YAW_DEG = {1: -45, 2: 45}
 CUBE_COLORS = {1: (0.0, 0.0, 1.0), 2: (0.0, 1.0, 0.0)}
-ROBOT_PRIM = "/World/m0609_rg2_d455"
-CAMERA_TOPIC = "/mission/camera_rgb"
+ROBOT_PRIM = args.robot_prim
+GRIPPER_PRIM = f"{ROBOT_PRIM}/gripper_body"
 
 CUBE_POSITION = np.array([0.45, 0.0, 0.02575])  # 로봇 정면 (m)
 CUBE_SIZE = 0.0515                               # 큐브 한 변 (m)
@@ -155,50 +163,6 @@ def start_ros_worker():
     return process, messages
 
 
-def start_camera_graph():
-    """Use the wrist RGB camera and the same graph nodes as the ROS camera exercise."""
-    robot_prim = get_current_stage().GetPrimAtPath(ROBOT_PRIM)
-    cameras = [prim.GetPath() for prim in Usd.PrimRange(robot_prim) if prim.IsA(UsdGeom.Camera)]
-    color_cameras = [
-        path for path in cameras if any(name in path.name.lower() for name in ("color", "rgb"))
-    ]
-    if len(color_cameras) == 1:
-        camera = color_cameras[0]
-    elif len(cameras) == 1:
-        camera = cameras[0]
-    else:
-        raise RuntimeError(f"D455 RGB 카메라를 선택할 수 없습니다. 카메라 후보: {cameras}")
-
-    keys = og.Controller.Keys
-    og.Controller.edit(
-        {"graph_path": "/World/MissionRGB", "evaluator_name": "execution"},
-        {
-            keys.CREATE_NODES: [
-                ("Tick", "omni.graph.action.OnPlaybackTick"),
-                ("Context", "isaacsim.ros2.bridge.ROS2Context"),
-                ("Render", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
-                ("RGB", "isaacsim.ros2.bridge.ROS2CameraHelper"),
-            ],
-            keys.CONNECT: [
-                ("Tick.outputs:tick", "Render.inputs:execIn"),
-                ("Render.outputs:execOut", "RGB.inputs:execIn"),
-                ("Render.outputs:renderProductPath", "RGB.inputs:renderProductPath"),
-                ("Context.outputs:context", "RGB.inputs:context"),
-            ],
-            keys.SET_VALUES: [
-                ("Context.inputs:useDomainIDEnvVar", True),
-                ("Render.inputs:cameraPrim", [Sdf.Path(str(camera))]),
-                ("Render.inputs:width", 640),
-                ("Render.inputs:height", 480),
-                ("RGB.inputs:type", "rgb"),
-                ("RGB.inputs:topicName", CAMERA_TOPIC),
-                ("RGB.inputs:frameId", "wrist_camera"),
-            ],
-        },
-    )
-    print(f"탐지 자세 도달. D455 RGB 대기 중: {camera}", flush=True)
-
-
 # ------------------------------------------------------------
 # (가) Task: 로봇(팔 + 그리퍼)과 큐브가 놓인 환경
 # ------------------------------------------------------------
@@ -207,15 +171,12 @@ class PickEnvTask(BaseTask):
 
     def set_up_scene(self, scene):
         super().set_up_scene(scene)
-        scene.add_default_ground_plane()
-
-        add_reference_to_stage(
-            usd_path=str(ROBOT_USD),
-            prim_path="/World/m0609_rg2_d455",
-        )
+        stage = get_current_stage()
+        if not stage.GetPrimAtPath(GRIPPER_PRIM).IsValid():
+            raise RuntimeError(f"USD에서 그리퍼를 찾을 수 없습니다: {GRIPPER_PRIM}. --robot-prim을 확인하세요.")
 
         gripper = ParallelGripper(
-            end_effector_prim_path="/World/m0609_rg2_d455/gripper_body",
+            end_effector_prim_path=GRIPPER_PRIM,
             joint_prim_names=["finger_joint"],
             joint_opened_positions=np.array([0.0]),
             joint_closed_positions=np.array([1.0]),
@@ -224,16 +185,16 @@ class PickEnvTask(BaseTask):
 
         self._robot = scene.add(
             SingleManipulator(
-                prim_path="/World/m0609_rg2_d455",
+                prim_path=ROBOT_PRIM,
                 name="m0609",
-                end_effector_prim_path="/World/m0609_rg2_d455/gripper_body",
+                end_effector_prim_path=GRIPPER_PRIM,
                 gripper=gripper,
             )
         )
 
         self._cube = scene.add(
             DynamicCuboid(
-                prim_path="/World/Cube",
+                prim_path=args.cube_prim,
                 name="cube",
                 position=CUBE_POSITION,
                 scale=np.array([CUBE_SIZE] * 3),
@@ -242,7 +203,10 @@ class PickEnvTask(BaseTask):
             )
         )
 
-        self._cube_material = self._cube.get_applied_visual_material()
+        self._cube_material = PreviewSurface(
+            prim_path="/World/MissionCubeMaterial", color=np.array(CUBE_COLORS[1]),
+        )
+        self._cube.apply_visual_material(self._cube_material)
         for color_id, yaw in DROP_YAW_DEG.items():
             radians = np.radians(yaw)
             marker_position = [CUBE_POSITION[0] * np.cos(radians),
@@ -337,6 +301,15 @@ class StepController(BaseController):
 # ------------------------------------------------------------
 # (다) 등록과 준비
 # ------------------------------------------------------------
+bridge_name = "isaacsim.ros2.bridge"
+enable_extension(bridge_name)
+simulation_app.update()
+extensions = omni.kit.app.get_app().get_extension_manager()
+scene_path = args.scene_usd.expanduser().resolve()
+if not open_stage(str(scene_path)):
+    raise RuntimeError(f"USD를 열 수 없습니다: {scene_path}")
+print(f"기존 카메라 그래프가 있는 USD 로드: {scene_path}", flush=True)
+
 world = World(
     stage_units_in_meters=1.0,
     physics_dt=1.0 / 120.0,
@@ -349,10 +322,6 @@ omni.kit.commands.execute(
 task = PickEnvTask(name="pick_env")
 world.add_task(task)
 world.reset()
-bridge_name = "isaacsim.ros2.bridge"
-enable_extension(bridge_name)
-simulation_app.update()
-extensions = omni.kit.app.get_app().get_extension_manager()
 
 params = task.get_params()
 robot_name = params["robot_name"]["value"]
@@ -375,8 +344,9 @@ last_step = 0
 reset_needed = False
 settle_frames = 0
 bag_saved = False
-graph_started = False
-camera_failed = False
+bridge_failed = not extensions.is_extension_enabled(bridge_name)
+if bridge_failed:
+    print("ROS 2 Bridge가 실행되지 않았습니다. 시작 로그를 확인하세요.", file=sys.stderr, flush=True)
 image_requested = False
 detection_action = ArticulationAction(
     joint_positions=np.radians(DETECTION_DEG),
@@ -394,7 +364,7 @@ try:
             elif event == "image":
                 image_sent = True
                 if capture_color is None:
-                    print("/rgb 발행 완료. /color_id 대기 중", flush=True)
+                    print("탐지 자세의 /rgb 수신 완료. /color_id 대기 중", flush=True)
             elif event == "bag":
                 bag_saved = True
                 print(f"RGB bag 저장 완료: {value}", flush=True)
@@ -431,22 +401,8 @@ try:
             settle_frames += 1
             if settle_frames < DETECTION_SETTLE_FRAMES:
                 continue
-            if ros_ready and not image_requested and not camera_failed:
-                if not graph_started:
-                    if not extensions.is_extension_enabled(bridge_name):
-                        camera_failed = True
-                        print("ROS 2 Bridge 시작 실패: /rgb 발행과 bag 저장을 시작할 수 없습니다. 위 Bridge 로그를 확인하세요.",
-                              file=sys.stderr, flush=True)
-                        continue
-                    try:
-                        start_camera_graph()
-                    except Exception:
-                        camera_failed = True
-                        traceback.print_exc()
-                        print("RGB 그래프 시작 실패. Isaac Sim 창은 열린 상태로 유지합니다.",
-                              file=sys.stderr, flush=True)
-                        continue
-                    graph_started = True
+            if ros_ready and not image_requested and not bridge_failed:
+                print("탐지 자세 도달. 기존 USD의 /rgb 대기 중", flush=True)
                 bag_color = 0 if bag_saved or capture_color is None else capture_color
                 ros_worker.stdin.write(f"{bag_color}\n")
                 ros_worker.stdin.flush()

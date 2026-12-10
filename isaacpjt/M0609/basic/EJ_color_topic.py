@@ -5,6 +5,7 @@ PC B (노트북) — /rgb 영상에서 큐브 색을 판별해 /color_id 발행.
     ros_set                                  # 또는 source /opt/ros/jazzy/setup.bash
     python3 color_detector.py                # 기본
     python3 color_detector.py --show         # OpenCV 창으로 판별 화면 보기 (HSV 튜닝용)
+        창이 계속 검게 나오면: QT_QPA_PLATFORM=xcb python3 color_detector.py --show
 
 발행: /color_id  std_msgs/Int32   0 = none, 1 = blue, 2 = green   (10 Hz)
 구독: /rgb       sensor_msgs/Image (Isaac Sim 손목 카메라)
@@ -97,6 +98,7 @@ class ColorDetector(Node):
         self.create_timer(3.0, self.health_check)
 
         self.show = show
+        self.latest_vis = None
         self.candidate, self.count, self.confirmed = COLOR_NONE, 0, COLOR_NONE
         self.last_image_time = None
         self.image_count = 0
@@ -156,9 +158,10 @@ class ColorDetector(Node):
         self.last_image_time = self.get_clock().now()
 
         if self.show:
-            self.draw(bgr, cid, ratios, roi, masks)
+            self.latest_vis = self.draw(bgr, cid, ratios, roi, masks)
 
     def draw(self, bgr, cid, ratios, roi, masks):
+        """화면에 보일 이미지만 만든다. 실제 imshow 는 main() 루프(메인 스레드)에서"""
         x0, y0, rw, rh = roi
         vis = bgr.copy()
         cv2.rectangle(vis, (x0, y0), (x0 + rw, y0 + rh), DRAW_BGR[cid], 2)
@@ -169,10 +172,7 @@ class ColorDetector(Node):
         mask_vis[masks[COLOR_GREEN] > 0] = DRAW_BGR[COLOR_GREEN]
         H = vis.shape[0]
         mask_vis = cv2.resize(mask_vis, (rw * H // rh, H), interpolation=cv2.INTER_NEAREST)
-        cv2.imshow("color_detector  (q: 창 닫기)", np.hstack([vis, mask_vis]))
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            self.show = False
-            cv2.destroyAllWindows()
+        return np.hstack([vis, mask_vis])
 
     def on_state(self, msg: String):
         if msg.data != self.sorter_state:
@@ -206,7 +206,21 @@ def main():
     argv = remove_ros_args(sys.argv)
     rclpy.init(args=sys.argv)
     node = ColorDetector(show="--show" in argv)
+    window = "color_detector (left: camera+ROI, right: mask) q=close"
     try:
+        if node.show:
+            # GUI 는 메인 스레드에서: spin_once 로 콜백을 돌리고, 사이사이 화면 갱신
+            cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(window, 960, 480)
+            while rclpy.ok():
+                rclpy.spin_once(node, timeout_sec=0.01)
+                if node.latest_vis is not None:
+                    cv2.imshow(window, node.latest_vis)
+                    node.latest_vis = None
+                if (cv2.waitKey(1) & 0xFF) == ord("q"):
+                    cv2.destroyAllWindows()
+                    node.show = False
+                    break
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass

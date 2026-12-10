@@ -1,10 +1,13 @@
-"""[종합 미션] 랜덤 스폰 + 색상 감지(ROS2) + Pick & Place FSM — L7 연습 문제 코드를 확장
+"""[종합 미션 — 단일 파일] 랜덤 스폰 + 색상 감지(ROS2) + Pick & Place FSM — L7 연습 문제 코드를 확장
 
 PC A (Isaac Sim):
     echo $ROS_DOMAIN_ID
     isaac_ros
-    cd ~/cobot3_ws/isaacpjt/M0609/color_sorting
-    isaac_python pick_place_color.py      → Play
+    cd <이 파일이 있는 폴더>
+    isaac_python EJ_color_cube_pick.py    → Play
+
+    이 파일 하나만 있으면 된다 (ros_link.py, color_interface.py 불필요).
+    로봇 USD 는 이 파일 기준 ../robot/m0609_rg2_d455.usd
 
 PC B (ROS2):
     ros_set && source ~/cobot3_ws/install/setup.bash
@@ -42,11 +45,10 @@ from isaacsim.core.utils.extensions import enable_extension  # noqa: E402
 enable_extension("isaacsim.ros2.bridge")
 simulation_app.update()
 
-from ros_link import ColorLink, build_camera_graph, find_color_camera  # noqa: E402
-from m0609.color_interface import (  # noqa: E402  (ros_link 가 sys.path 등록)
-    COLOR_BLUE, COLOR_GREEN, COLOR_NAMES, COLOR_NONE,
-    STATE_DETECT, STATE_HOME, STATE_PICK, STATE_PLACE, STATE_SPAWN, STATE_TO_VIEW,
-)
+import time  # noqa: E402
+
+import rclpy  # noqa: E402  (Isaac Sim 내장 rclpy, python 3.11 — 반드시 확장 켠 뒤 import)
+from std_msgs.msg import Int32, String  # noqa: E402
 
 import numpy as np  # noqa: E402
 import omni.kit.commands  # noqa: E402
@@ -58,6 +60,26 @@ from isaacsim.core.utils.stage import add_reference_to_stage  # noqa: E402
 from isaacsim.core.utils.types import ArticulationAction  # noqa: E402
 from isaacsim.robot.manipulators.grippers import ParallelGripper  # noqa: E402
 from isaacsim.robot.manipulators.manipulators import SingleManipulator  # noqa: E402
+
+# ============================================================
+# 토픽 인터페이스 — PC B 의 src/m0609/m0609/color_interface.py 와 값이 같아야 한다
+# ============================================================
+TOPIC_RGB = "/rgb"                    # A → B  sensor_msgs/Image
+TOPIC_CAMERA_INFO = "/camera_info"    # A → B  sensor_msgs/CameraInfo
+TOPIC_CLOCK = "/clock"                # A → B  rosgraph_msgs/Clock
+TOPIC_SORTER_STATE = "/sorter_state"  # A → B  std_msgs/String
+TOPIC_COLOR_ID = "/color_id"          # B → A  std_msgs/Int32
+
+COLOR_NONE, COLOR_BLUE, COLOR_GREEN = 0, 1, 2
+COLOR_NAMES = {COLOR_NONE: "none", COLOR_BLUE: "blue", COLOR_GREEN: "green"}
+
+STATE_SPAWN, STATE_TO_VIEW, STATE_DETECT = "SPAWN", "TO_VIEW", "DETECT"
+STATE_PICK, STATE_PLACE, STATE_HOME = "PICK", "PLACE", "HOME"
+
+DETECT_STABLE_COUNT = 3     # DETECT 진입 후 같은 값이 연속 몇 번 와야 확정
+DETECT_TIMEOUT_SEC = 5.0    # 이 시간 안에 확정 못 하면 재시도
+QUEUE_DEPTH = 10
+
 
 # ============================================================
 # 설정
@@ -128,6 +150,172 @@ def steps_place(color):
 
 def steps_home():
     return [("홈", "arm", HOME_DEG)]
+
+
+# ------------------------------------------------------------
+# ROS2 입출력: /color_id 구독, /sorter_state 발행, Camera Graph(/rgb, /camera_info, /clock)
+# ------------------------------------------------------------
+class ColorLink:
+    """/color_id 구독 + /sorter_state 발행. 메인 루프에서 매 프레임 spin() 호출."""
+
+    def __init__(self, node_name="pick_place_color"):
+        if not rclpy.ok():
+            rclpy.init()
+        self.node = rclpy.create_node(node_name)
+        self.node.create_subscription(Int32, TOPIC_COLOR_ID, self._on_color, QUEUE_DEPTH)
+        self.state_pub = self.node.create_publisher(String, TOPIC_SORTER_STATE, QUEUE_DEPTH)
+
+        self.state = None
+        self._last_state_pub = 0.0
+        self._detecting = False
+        self._detect_start = 0.0
+        self._candidate = COLOR_NONE
+        self._count = 0
+
+    # ---------------- 콜백: 값만 저장 (R3 규칙) ----------------
+    def _on_color(self, msg: Int32):
+        if not self._detecting:
+            return                      # DETECT 밖에서 온 값은 버린다 (오래된 판정 방지)
+        if msg.data == COLOR_NONE:
+            self._candidate, self._count = COLOR_NONE, 0
+            return
+        if msg.data == self._candidate:
+            self._count += 1
+        else:
+            self._candidate, self._count = msg.data, 1
+
+    # ---------------- 메인 루프용 ----------------
+    def spin(self):
+        rclpy.spin_once(self.node, timeout_sec=0.0)
+        if self.state and time.monotonic() - self._last_state_pub > 1.0:
+            self._publish_state()       # 1 Hz heartbeat — PC B 에서 echo 로 확인
+
+    def set_state(self, state: str):
+        if state != self.state:
+            print(f"[FSM] {self.state} → {state}")
+            self.state = state
+            self._publish_state()
+
+    def _publish_state(self):
+        self.state_pub.publish(String(data=self.state))
+        self._last_state_pub = time.monotonic()
+
+    def begin_detect(self):
+        self._detecting = True
+        self._detect_start = time.monotonic()
+        self._candidate, self._count = COLOR_NONE, 0
+
+    def cancel_detect(self):
+        self._detecting = False
+        self._candidate, self._count = COLOR_NONE, 0
+
+    def poll_detect(self):
+        """
+        반환: 확정 색상 코드(1/2), 아직이면 None, 타임아웃이면 COLOR_NONE.
+        """
+        if self._count >= DETECT_STABLE_COUNT:
+            self._detecting = False
+            print(f"[DETECT] 확정: {COLOR_NAMES[self._candidate]} ({self._candidate})")
+            return self._candidate
+        if time.monotonic() - self._detect_start > DETECT_TIMEOUT_SEC:
+            self._detecting = False
+            print(f"[DETECT] {DETECT_TIMEOUT_SEC:.0f}s 타임아웃 — {TOPIC_COLOR_ID} 확인")
+            return COLOR_NONE
+        return None
+
+    def shutdown(self):
+        self.node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def find_color_camera(robot_prim: str, prefer="Color"):
+    """
+    로봇 아래 Camera 프림을 모두 찾아 출력하고, 이름에 prefer 가 들어간 것을 돌려준다.
+    (D455 에는 Color / Left / Right 등 카메라가 여러 개 있다)
+    """
+    import omni.usd
+    from pxr import Usd, UsdGeom
+
+    stage = omni.usd.get_context().get_stage()
+    root = stage.GetPrimAtPath(robot_prim)
+    if not root.IsValid():
+        raise RuntimeError(f"로봇 프림 없음: {robot_prim}")
+    cams = [p.GetPath().pathString for p in Usd.PrimRange(root) if p.IsA(UsdGeom.Camera)]
+    print("로봇의 카메라 프림:")
+    for c in cams:
+        print("   ", c)
+    for c in cams:
+        if prefer in c.rsplit("/", 1)[-1]:
+            return c
+    if not cams:
+        raise RuntimeError(f"{robot_prim} 아래에 Camera 프림이 없음")
+    print(f"[WARN] 이름에 '{prefer}' 가 든 카메라 없음 → 첫 번째 사용")
+    return cams[0]
+
+
+def build_camera_graph(camera_prim: str, width=320, height=320, frame_skip=1,
+                       publish_clock=True, graph_path="/World/Graph/camera_graph"):
+    """
+    R2 의 Camera Graph 와 같은 구조. 멀티 PC 라 기본값을 가볍게 잡았다
+    (640×640 rgb8 = 프레임당 약 1.2 MB → 320×320, 2 프레임에 1번).
+    RGB 와 CameraInfo 만 발행한다 (색 판별에 depth 는 안 씀).
+    publish_clock=True 면 /clock (R1) 도 같은 그래프에서 발행 → bag 에 시뮬레이션 시간이 남는다.
+    """
+    import omni.graph.core as og
+
+    keys = og.Controller.Keys
+    nodes = [
+        ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+        ("RunOnce", "isaacsim.core.nodes.OgnIsaacRunOneSimulationFrame"),
+        ("RenderProduct", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
+        ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+        ("CameraInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
+        ("RGBPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
+    ]
+    clock_values, clock_connect = [], []
+    if publish_clock:
+        nodes += [
+            ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+            ("PublishClock", "isaacsim.ros2.bridge.ROS2PublishClock"),
+        ]
+        clock_values = [("PublishClock.inputs:topicName", TOPIC_CLOCK.lstrip("/"))]
+        clock_connect = [
+            ("OnPlaybackTick.outputs:tick", "PublishClock.inputs:execIn"),
+            ("ReadSimTime.outputs:simulationTime", "PublishClock.inputs:timeStamp"),
+            ("Context.outputs:context", "PublishClock.inputs:context"),
+        ]
+
+    og.Controller.edit(
+        {"graph_path": graph_path, "evaluator_name": "execution"},
+        {
+            keys.CREATE_NODES: nodes,
+            keys.SET_VALUES: clock_values + [
+                ("RenderProduct.inputs:cameraPrim", camera_prim),
+                ("RenderProduct.inputs:width", width),
+                ("RenderProduct.inputs:height", height),
+                ("RGBPublish.inputs:type", "rgb"),
+                ("RGBPublish.inputs:topicName", TOPIC_RGB.lstrip("/")),
+                ("RGBPublish.inputs:frameId", "Camera"),
+                ("RGBPublish.inputs:frameSkipCount", frame_skip),
+                ("CameraInfoPublish.inputs:topicName", TOPIC_CAMERA_INFO.lstrip("/")),
+                ("CameraInfoPublish.inputs:frameId", "Camera"),
+                ("CameraInfoPublish.inputs:frameSkipCount", frame_skip),
+            ],
+            keys.CONNECT: [
+                ("OnPlaybackTick.outputs:tick", "RunOnce.inputs:execIn"),
+                ("RunOnce.outputs:step", "RenderProduct.inputs:execIn"),
+                ("RenderProduct.outputs:execOut", "RGBPublish.inputs:execIn"),
+                ("RenderProduct.outputs:execOut", "CameraInfoPublish.inputs:execIn"),
+                ("RenderProduct.outputs:renderProductPath", "RGBPublish.inputs:renderProductPath"),
+                ("RenderProduct.outputs:renderProductPath", "CameraInfoPublish.inputs:renderProductPath"),
+                ("Context.outputs:context", "RGBPublish.inputs:context"),
+                ("Context.outputs:context", "CameraInfoPublish.inputs:context"),
+            ] + clock_connect,
+        },
+    )
+    print(f"Camera Graph 생성: {graph_path} ({width}×{height}, skip {frame_skip}"
+          f"{', /clock' if publish_clock else ''})")
 
 
 # ------------------------------------------------------------

@@ -1,8 +1,30 @@
-"""[L7 연습 문제] 큐브를 집고 옆으로 옮겨 놓기
+"""[종합 미션] 랜덤 스폰 + 색상 감지(ROS2) + Pick & Place FSM — L7 연습 문제 코드를 확장
 
-실행: isaac_python L7_pick_and_place_side.py
+PC A (Isaac Sim):
+    echo $ROS_DOMAIN_ID
+    isaac_ros
+    cd ~/cobot3_ws/isaacpjt/M0609/color_sorting
+    isaac_python pick_place_color.py      → Play
+
+PC B (ROS2):
+    ros_set && source ~/cobot3_ws/install/setup.bash
+    ros2 run m0609 m0609_color_detector
+
+L7 에서 바뀐 점
+    - 큐브 1개 → 파랑/초록 2개 + 색 마커 2개
+    - STEPS 고정 목록 → 상태마다 단계 목록을 만들어 controller.start(steps) 로 넘김
+    - 메인 루프에 FSM (SPAWN → TO_VIEW → DETECT → PICK → PLACE → HOME → SPAWN)
+    - ROS2: /rgb, /camera_info, /clock 발행 (OmniGraph), /color_id 구독, /sorter_state 발행
+
+랜덤 스폰 방식
+    L7 의 ABOVE_DEG / PICK_DEG 는 "반지름 0.45 m" 위치를 집는 자세다.
+    joint_1 만 돌리면 같은 반지름의 다른 방향도 집을 수 있으므로 (L7 연습 문제의 -45 deg 와 같은 원리)
+    큐브를 반지름 0.45 m 원 위의 랜덤 각도에 놓고, 큐브도 그 각도만큼 돌려 그리퍼와 면을 맞춘다.
+    반지름까지 랜덤으로 하려면 L8 IK 로 PICK 자세를 계산하면 된다.
 """
 
+import math
+import random
 from pathlib import Path
 
 # ============================================================
@@ -13,125 +35,179 @@ from isaacsim import SimulationApp
 simulation_app = SimulationApp({"headless": False})
 
 # ============================================================
-# 2. Isaac 모듈 import (앱을 켠 뒤에)
+# 2. ROS2 Bridge → rclpy 순서 (R3 규칙), 그다음 Isaac 모듈
 # ============================================================
-import numpy as np
-import omni.kit.commands
-from isaacsim.core.api import World
-from isaacsim.core.api.controllers import BaseController
-from isaacsim.core.api.objects import DynamicCuboid
-from isaacsim.core.api.tasks import BaseTask
-from isaacsim.core.utils.stage import add_reference_to_stage
-from isaacsim.core.utils.types import ArticulationAction
-from isaacsim.robot.manipulators.grippers import ParallelGripper
-from isaacsim.robot.manipulators.manipulators import SingleManipulator
+from isaacsim.core.utils.extensions import enable_extension  # noqa: E402
 
+enable_extension("isaacsim.ros2.bridge")
+simulation_app.update()
+
+from ros_link import ColorLink, build_camera_graph, find_color_camera  # noqa: E402
+from m0609.color_interface import (  # noqa: E402  (ros_link 가 sys.path 등록)
+    COLOR_BLUE, COLOR_GREEN, COLOR_NAMES, COLOR_NONE,
+    STATE_DETECT, STATE_HOME, STATE_PICK, STATE_PLACE, STATE_SPAWN, STATE_TO_VIEW,
+)
+
+import numpy as np  # noqa: E402
+import omni.kit.commands  # noqa: E402
+from isaacsim.core.api import World  # noqa: E402
+from isaacsim.core.api.controllers import BaseController  # noqa: E402
+from isaacsim.core.api.objects import DynamicCuboid, VisualCuboid  # noqa: E402
+from isaacsim.core.api.tasks import BaseTask  # noqa: E402
+from isaacsim.core.utils.stage import add_reference_to_stage  # noqa: E402
+from isaacsim.core.utils.types import ArticulationAction  # noqa: E402
+from isaacsim.robot.manipulators.grippers import ParallelGripper  # noqa: E402
+from isaacsim.robot.manipulators.manipulators import SingleManipulator  # noqa: E402
+
+# ============================================================
+# 설정
+# ============================================================
 ROBOT_USD = Path(__file__).resolve().parents[1] / "robot" / "m0609_rg2_d455.usd"
+ROBOT_PRIM = "/World/m0609_rg2_d455"
 ARM_JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
+
+# L7 자세 (joint_1 = 0 기준). joint_1 자리는 아래 pose() 가 방향 각도로 바꿔 넣는다
 HOME_DEG = [0, 0, 90, 0, 90, 0]
-ABOVE_DEG = [0, 12, 83, 0, 85, 0]        # 큐브 위 자세 (정면 0 deg)
-PICK_DEG = [0, 18, 101, 0, 61, 0]        # 큐브를 집는 자세 (정면 0 deg)
-SIDE_ABOVE_DEG = [-45, 12, 83, 0, 85, 0]  # 옆(-45 deg) 위 자세
-SIDE_PICK_DEG = [-45, 18, 101, 0, 61, 0]  # 옆(-45 deg) 내려놓는 자세
+ABOVE_DEG = [0, 12, 83, 0, 85, 0]     # 반지름 0.45 m 위
+PICK_DEG = [0, 18, 101, 0, 61, 0]     # 반지름 0.45 m 바닥
+VIEW_DEG = ABOVE_DEG                  # 색 감지 자세 — TODO: rqt 로 /rgb 보고 큐브가 화면 가운데 오게 조정
 
-CUBE_POSITION = np.array([0.45, 0.0, 0.02575])  # 로봇 정면 (m)
-CUBE_SIZE = 0.0515                               # 큐브 한 변 (m)
-TOLERANCE_DEG = 1.0  # 팔 관절이 모두 목표와 이만큼 안으로 들어오면 "도착"
-GRIPPER_FRAMES = 60  # 그리퍼 단계는 이만큼 기다린 뒤 다음 단계로 (60 프레임 = 1 초)
+PICK_RADIUS = 0.45                    # ABOVE/PICK 자세가 맞춰진 반지름 (m)
+PICK_ANGLE_RANGE = (-20.0, 20.0)      # 랜덤 스폰 방향 범위 (deg)
+MARKER_ANGLE = {COLOR_BLUE: 60.0, COLOR_GREEN: -60.0}   # 색 마커 방향 (deg)
 
-# 단계 목록: (이름, 종류, 값)
-#   종류 "arm"     : 값 = 팔 관절 목표 (deg). 도착하면 다음 단계
-#   종류 "gripper" : 값 = "open" 또는 "close". GRIPPER_FRAMES 가 지나면 다음 단계
-STEPS = [
-    ("큐브 위로", "arm", ABOVE_DEG),
-    ("내려가기", "arm", PICK_DEG),
-    ("그리퍼 닫기", "gripper", "close"),
-    ("들어 올리기", "arm", ABOVE_DEG),
-    ("옆으로 돌기", "arm", SIDE_ABOVE_DEG),
-    ("내려놓기", "arm", SIDE_PICK_DEG),
-    ("그리퍼 열기", "gripper", "open"),
-    ("올라가기", "arm", SIDE_ABOVE_DEG),
-]
+CUBE_SIZE = 0.0515
+CUBE_Z = CUBE_SIZE / 2
+CUBE_RGB = {COLOR_BLUE: (0.0, 0.0, 1.0), COLOR_GREEN: (0.0, 1.0, 0.0)}
+PARK_POS = {COLOR_BLUE: (-0.35, 0.20, CUBE_Z), COLOR_GREEN: (-0.35, -0.20, CUBE_Z)}  # 로봇 뒤 대기
+
+TOLERANCE_DEG = 1.0
+GRIPPER_FRAMES = 60
+MAX_DETECT_RETRY = 3
+
+CAM_WIDTH, CAM_HEIGHT, CAM_FRAME_SKIP = 320, 320, 1
+
+
+def polar(angle_deg, radius=PICK_RADIUS, z=CUBE_Z):
+    a = math.radians(angle_deg)
+    return np.array([radius * math.cos(a), radius * math.sin(a), z])
+
+
+def yaw_quat(angle_deg):
+    """z 축 회전 쿼터니언 (w, x, y, z) — Isaac Sim 순서"""
+    h = math.radians(angle_deg) / 2
+    return np.array([math.cos(h), 0.0, 0.0, math.sin(h)])
+
+
+def pose(angle_deg, base):
+    """L7 자세의 joint_1 만 방향 각도로 바꾼다"""
+    return [angle_deg] + list(base[1:])
 
 
 # ------------------------------------------------------------
-# (가) Task: 로봇(팔 + 그리퍼)과 큐브가 놓인 환경
+# 상태별 단계 목록 — L7 STEPS 형식 (이름, 종류, 값)
 # ------------------------------------------------------------
-class PickEnvTask(BaseTask):
-    """장면(바닥 + M0609 + RG2 그리퍼 + 큐브)을 만들고, 시작 자세를 맞추고, 관측값을 돌려준다"""
+def steps_view(t):
+    return [("관찰 자세", "arm", pose(t, VIEW_DEG))]
+
+
+def steps_pick(t):
+    return [("큐브 위로", "arm", pose(t, ABOVE_DEG)),
+            ("내려가기", "arm", pose(t, PICK_DEG)),
+            ("그리퍼 닫기", "gripper", "close"),
+            ("들어 올리기", "arm", pose(t, ABOVE_DEG))]
+
+
+def steps_place(color):
+    m = MARKER_ANGLE[color]
+    return [("마커 위로", "arm", pose(m, ABOVE_DEG)),
+            ("내려놓기", "arm", pose(m, PICK_DEG)),
+            ("그리퍼 열기", "gripper", "open"),
+            ("올라가기", "arm", pose(m, ABOVE_DEG))]
+
+
+def steps_home():
+    return [("홈", "arm", HOME_DEG)]
+
+
+# ------------------------------------------------------------
+# (가) Task: 로봇 + 큐브 2개 + 색 마커 2개
+# ------------------------------------------------------------
+class ColorSortTask(BaseTask):
 
     def set_up_scene(self, scene):
         super().set_up_scene(scene)
         scene.add_default_ground_plane()
-
-        add_reference_to_stage(
-            usd_path=str(ROBOT_USD),
-            prim_path="/World/m0609_rg2_d455",
-        )
+        add_reference_to_stage(usd_path=str(ROBOT_USD), prim_path=ROBOT_PRIM)
 
         gripper = ParallelGripper(
-            end_effector_prim_path="/World/m0609_rg2_d455/gripper_body",
+            end_effector_prim_path=f"{ROBOT_PRIM}/gripper_body",
             joint_prim_names=["finger_joint"],
             joint_opened_positions=np.array([0.0]),
             joint_closed_positions=np.array([1.0]),
             use_mimic_joints=True,
         )
-
-        self._robot = scene.add(
-            SingleManipulator(
-                prim_path="/World/m0609_rg2_d455",
-                name="m0609",
-                end_effector_prim_path="/World/m0609_rg2_d455/gripper_body",
-                gripper=gripper,
-            )
-        )
-
-        self._cube = scene.add(
-            DynamicCuboid(
-                prim_path="/World/Cube",
-                name="cube",
-                position=CUBE_POSITION,
-                scale=np.array([CUBE_SIZE] * 3),
-                size=1.0,
-                color=np.array([0, 0, 1.0]),
-            )
-        )
-
+        self._robot = scene.add(SingleManipulator(
+            prim_path=ROBOT_PRIM, name="m0609",
+            end_effector_prim_path=f"{ROBOT_PRIM}/gripper_body", gripper=gripper,
+        ))
         self._task_objects[self._robot.name] = self._robot
-        self._task_objects[self._cube.name] = self._cube
+
+        self._cubes = {}
+        for cid, rgb in CUBE_RGB.items():
+            name = f"{COLOR_NAMES[cid]}_cube"
+            self._cubes[cid] = scene.add(DynamicCuboid(
+                prim_path=f"/World/{name}", name=name,
+                position=np.array(PARK_POS[cid]),
+                scale=np.array([CUBE_SIZE] * 3), size=1.0, color=np.array(rgb),
+            ))
+            self._task_objects[name] = self._cubes[cid]
+
+            # 바닥에 얇은 색 판 (충돌 없음) — 내려놓을 위치 표시
+            scene.add(VisualCuboid(
+                prim_path=f"/World/{COLOR_NAMES[cid]}_marker", name=f"{COLOR_NAMES[cid]}_marker",
+                position=polar(MARKER_ANGLE[cid], z=0.001), orientation=yaw_quat(MARKER_ANGLE[cid]),
+                scale=np.array([0.08, 0.08, 0.002]), size=1.0, color=np.array(rgb) * 0.6,
+            ))
 
     def post_reset(self):
         home = np.zeros(self._robot.num_dof)
         for name, angle in zip(ARM_JOINTS, np.radians(HOME_DEG)):
             home[self._robot.get_dof_index(name)] = angle
         self._robot.set_joint_positions(home)
+        self._robot.gripper.set_joint_positions(self._robot.gripper.joint_opened_positions)
 
-        self._robot.gripper.set_joint_positions(
-            self._robot.gripper.joint_opened_positions,
-        )
+    def spawn_random(self):
+        """큐브 하나를 골라 반지름 0.45 m 원 위 랜덤 방향으로 순간이동. (정답 색, 방향) 반환"""
+        color = random.choice([COLOR_BLUE, COLOR_GREEN])
+        angle = random.uniform(*PICK_ANGLE_RANGE)
+        cube = self._cubes[color]
+        cube.set_world_pose(position=polar(angle), orientation=yaw_quat(angle))
+        cube.set_linear_velocity(np.zeros(3))
+        cube.set_angular_velocity(np.zeros(3))
+        return color, angle
+
+    def park(self, color):
+        """감지 실패로 건너뛴 큐브를 대기 위치로 되돌림"""
+        cube = self._cubes[color]
+        cube.set_world_pose(position=np.array(PARK_POS[color]), orientation=yaw_quat(0.0))
+        cube.set_linear_velocity(np.zeros(3))
+        cube.set_angular_velocity(np.zeros(3))
 
     def get_observations(self):
-        return {
-            self._robot.name: {
-                "joint_positions": self._robot.get_joint_positions(),
-            },
-            self._cube.name: {
-                "position": self._cube.get_world_pose()[0],
-            },
-        }
+        obs = {self._robot.name: {"joint_positions": self._robot.get_joint_positions()}}
+        for cube in self._cubes.values():
+            obs[cube.name] = {"position": cube.get_world_pose()[0]}
+        return obs
 
     def get_params(self):
-        return {
-            "robot_name": {"value": self._robot.name},
-            "cube_name": {"value": self._cube.name},
-        }
+        return {"robot_name": {"value": self._robot.name}}
 
 
 # ------------------------------------------------------------
-# (나) Controller: 단계 목록(STEPS)을 하나씩 진행한다 (상태 머신)
+# (나) Controller: L7 StepController + start(steps)
 # ------------------------------------------------------------
 class StepController(BaseController):
-    """STEPS 의 단계를 차례로 진행한다. 팔 단계는 관절 목표를, 그리퍼 단계는 그리퍼 명령을 돌려준다"""
 
     def __init__(self, name, gripper, arm_indices):
         super().__init__(name)
@@ -140,31 +216,34 @@ class StepController(BaseController):
         self.reset()
 
     def reset(self):
+        self.steps = []
+        self.step = 0
+        self._step_frames = 0
+
+    def start(self, steps):
+        self.steps = steps
         self.step = 0
         self._step_frames = 0
 
     def is_done(self):
-        return self.step >= len(STEPS)
+        return self.step >= len(self.steps)
 
     def forward(self, current_arm):
         if self.is_done():
             return None
-        name, kind, value = STEPS[self.step]
+        name, kind, value = self.steps[self.step]
         self._step_frames += 1
 
         if kind == "arm":
-            action = ArticulationAction(
-                joint_positions=np.radians(value),
-                joint_indices=self._arm_indices,
-            )
+            action = ArticulationAction(joint_positions=np.radians(value),
+                                        joint_indices=self._arm_indices)
             finished = np.max(np.abs(np.degrees(current_arm) - value)) < TOLERANCE_DEG
         else:
-            action = self._gripper.forward(
-                action=value,
-            )
+            action = self._gripper.forward(action=value)
             finished = self._step_frames >= GRIPPER_FRAMES
 
         if finished:
+            print(f"    · {name} 끝")
             self.step += 1
             self._step_frames = 0
         return action
@@ -173,67 +252,109 @@ class StepController(BaseController):
 # ------------------------------------------------------------
 # (다) 등록과 준비
 # ------------------------------------------------------------
-world = World(
-    stage_units_in_meters=1.0,
-    physics_dt=1.0 / 120.0,
-    rendering_dt=1.0 / 60.0,
-)
-omni.kit.commands.execute(
-    "SetLightingMenuModeCommand",
-    lighting_mode="Default",
-)
-task = PickEnvTask(name="pick_env")
+world = World(stage_units_in_meters=1.0, physics_dt=1.0 / 120.0, rendering_dt=1.0 / 60.0)
+omni.kit.commands.execute("SetLightingMenuModeCommand", lighting_mode="Default")
+task = ColorSortTask(name="color_sort")
 world.add_task(task)
 world.reset()
 
-params = task.get_params()
-robot_name = params["robot_name"]["value"]
-cube_name = params["cube_name"]["value"]
-robot = world.scene.get_object(robot_name)
-arm = [robot.get_dof_index(name) for name in ARM_JOINTS]
-controller = StepController(
-    "step_controller",
-    gripper=robot.gripper,
-    arm_indices=arm,
-)
+robot = world.scene.get_object(task.get_params()["robot_name"]["value"])
+arm = [robot.get_dof_index(n) for n in ARM_JOINTS]
+controller = StepController("step_controller", gripper=robot.gripper, arm_indices=arm)
+
+camera_prim = find_color_camera(ROBOT_PRIM, prefer="Color")
+build_camera_graph(camera_prim, CAM_WIDTH, CAM_HEIGHT, CAM_FRAME_SKIP, publish_clock=True)
+link = ColorLink(node_name="pick_place_color")
+
+
+def run_steps(current_arm):
+    """현재 단계 목록을 한 프레임 진행. 모두 끝나면 True"""
+    action = controller.forward(current_arm)
+    if action is not None:
+        robot.apply_action(action)
+    return controller.is_done()
+
 
 # ============================================================
-# 3. 메인 루프 (창이 열려 있는 동안 한 프레임씩 진행)
+# 3. 메인 루프 — FSM
 # ============================================================
+state = STATE_SPAWN
+answer, angle, color, retry = None, 0.0, COLOR_NONE, 0
+stats = {"cycle": 0, "correct": 0}
 reset_needed = False
-last_step = 0
+link.set_state(state)
+print("Play 를 누르면 시작합니다. PC B 에서 m0609_color_detector 를 켜 두세요.")
+
 while simulation_app.is_running():
     world.step(render=True)
+    link.spin()
 
     if world.is_stopped() and not reset_needed:
         reset_needed = True
-    if world.is_playing():
-        if reset_needed:
-            world.reset()
-            controller.reset()
-            last_step = 0
-            reset_needed = False
-            print("reset 완료: 처음부터 다시 시작")
+    if not world.is_playing():
+        continue
+    if reset_needed:                       # Stop → Play: 처음부터
+        world.reset()
+        controller.reset()
+        link.cancel_detect()
+        state, retry, reset_needed = STATE_SPAWN, 0, False
+        print("reset 완료: 처음부터 다시 시작")
 
-        observations = world.get_observations()
-        current_arm = observations[robot_name]["joint_positions"][arm]
-        action = controller.forward(current_arm)
+    current_arm = world.get_observations()[robot.name]["joint_positions"][arm]
 
-        if action is not None:
-            robot.apply_action(action)
+    if state == STATE_SPAWN:
+        answer, angle = task.spawn_random()
+        stats["cycle"] += 1
+        print(f"\n[사이클 {stats['cycle']}] 스폰: {COLOR_NAMES[answer]} 큐브, 방향 {angle:+.1f} deg")
+        controller.start(steps_view(angle))
+        state = STATE_TO_VIEW
 
-        if controller.step != last_step:
-            finger = observations[robot_name]["joint_positions"][robot.get_dof_index("finger_joint")]
-            x, y, z = observations[cube_name]["position"]
-            print(
-                f"시각 {world.current_time:5.2f} s | {STEPS[last_step][0]} 끝 "
-                f"| 그리퍼 {finger:.2f} rad | 큐브 x {x:5.2f} y {y:5.2f} z {z:.3f} m"
-            )
-            last_step = controller.step
-            if controller.is_done():
-                print("모든 단계 완료")
+    elif state == STATE_TO_VIEW:
+        if run_steps(current_arm):
+            link.begin_detect()
+            state = STATE_DETECT
+
+    elif state == STATE_DETECT:
+        result = link.poll_detect()
+        if result is None:
+            pass                                       # 기다리는 중 (팔은 마지막 목표 유지)
+        elif result == COLOR_NONE:
+            retry += 1
+            if retry >= MAX_DETECT_RETRY:
+                print(f"[DETECT] {MAX_DETECT_RETRY}회 실패 → 이번 큐브 건너뜀")
+                task.park(answer)
+                retry = 0
+                controller.start(steps_home())
+                state = STATE_HOME
+            else:
+                link.begin_detect()                    # 같은 자세에서 다시 기다림
+        else:
+            color, retry = result, 0
+            ok = color == answer
+            stats["correct"] += ok
+            print(f"[DETECT] {COLOR_NAMES[color]} {'(정답)' if ok else f'(오답, 실제 {COLOR_NAMES[answer]})'}")
+            controller.start(steps_pick(angle))
+            state = STATE_PICK
+
+    elif state == STATE_PICK:
+        if run_steps(current_arm):
+            controller.start(steps_place(color))
+            state = STATE_PLACE
+
+    elif state == STATE_PLACE:
+        if run_steps(current_arm):
+            controller.start(steps_home())
+            state = STATE_HOME
+
+    elif state == STATE_HOME:
+        if run_steps(current_arm):
+            print(f"[결과] 감지 정확도 {stats['correct']}/{stats['cycle']}")
+            state = STATE_SPAWN
+
+    link.set_state(state)
 
 # ============================================================
 # 4. 종료
 # ============================================================
+link.shutdown()
 simulation_app.close()

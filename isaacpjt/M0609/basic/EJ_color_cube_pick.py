@@ -7,6 +7,8 @@ PC A (Isaac Sim):
     isaac_python EJ_color_cube_pick.py    → Play
 
     이 파일 하나만 있으면 된다 (ros_link.py, color_interface.py 불필요).
+    isaac_ros 를 깜빡하거나 ros_set 을 한 터미널이어도 시작할 때 환경을 정리하고 다시 실행한다.
+    그래도 Isaac 터미널과 ROS 터미널(ros_set → ros2 ...)은 나눠 쓰는 것이 원칙.
     로봇 USD 는 이 파일 기준 ../robot/m0609_rg2_d455.usd
 
 PC B (ROS2):
@@ -29,6 +31,72 @@ L7 에서 바뀐 점
 import math
 import random
 from pathlib import Path
+
+# ============================================================
+# 0. 터미널 환경 정리 — isaac_ros 를 깜빡했거나 ros_set 을 한 터미널이어도 동작하게
+#
+#   Isaac Sim 은 자기 파이썬(3.11)과 내장 rclpy 를 쓴다.
+#   - ros_set 을 한 터미널: PYTHONPATH 에 /opt/ros/jazzy/...python3.12 가 들어가
+#     내장 rclpy 대신 3.12 용 rclpy 를 집어 실패한다 → /opt/ros 경로를 뺀다
+#   - isaac_ros 를 안 한 터미널: Bridge 라이브러리를 못 찾는다 → 경로를 넣는다
+#   LD_LIBRARY_PATH 는 프로세스 시작 때만 읽히므로, 고친 환경으로 자기 자신을 다시 실행한다.
+# ============================================================
+import os
+import sys
+
+BRIDGE_LIB = os.path.expanduser("~/isaacsim/exts/isaacsim.ros2.bridge/jazzy/lib")
+
+
+def _prepare_ros_env():
+    env = os.environ
+    fixes = []
+
+    def drop_system_ros(var):
+        parts = [p for p in env.get(var, "").split(":") if p]
+        keep = [p for p in parts if "/opt/ros/" not in p]
+        if len(keep) != len(parts):
+            fixes.append(f"{var} 에서 시스템 ROS 경로 {len(parts) - len(keep)}개 제거")
+        return keep
+
+    for var in ("PYTHONPATH", "AMENT_PREFIX_PATH", "CMAKE_PREFIX_PATH"):
+        keep = drop_system_ros(var)
+        if keep:
+            env[var] = ":".join(keep)
+        else:
+            env.pop(var, None)
+
+    ld = drop_system_ros("LD_LIBRARY_PATH")
+    if BRIDGE_LIB not in ld:
+        ld.append(BRIDGE_LIB)
+        fixes.append("LD_LIBRARY_PATH 에 Isaac ROS2 Bridge 라이브러리 추가 (= isaac_ros)")
+    env["LD_LIBRARY_PATH"] = ":".join(ld)
+
+    if env.get("ROS_DISTRO") != "jazzy":
+        env["ROS_DISTRO"] = "jazzy"
+        fixes.append("ROS_DISTRO=jazzy")
+    if env.get("RMW_IMPLEMENTATION") not in ("rmw_fastrtps_cpp", "rmw_cyclonedds_cpp"):
+        env["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
+        fixes.append("RMW_IMPLEMENTATION=rmw_fastrtps_cpp")
+
+    if not os.path.isdir(BRIDGE_LIB):
+        print(f"[환경] Isaac ROS2 Bridge 라이브러리 폴더 없음: {BRIDGE_LIB}")
+        sys.exit(1)
+
+    if fixes:
+        if env.get("_COLOR_PICK_ENV_FIXED"):
+            print("[환경] 재실행 후에도 정리 필요 — 새 터미널에서 isaac_ros 후 실행하세요:\n  - "
+                  + "\n  - ".join(fixes))
+            sys.exit(1)
+        print("[환경] 터미널 환경을 고쳐서 다시 실행합니다:\n  - " + "\n  - ".join(fixes))
+        env["_COLOR_PICK_ENV_FIXED"] = "1"
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    print(f"[환경 OK] python {sys.version.split()[0]} | ROS_DOMAIN_ID={env.get('ROS_DOMAIN_ID', '(미설정=0)')}"
+          f" | {env['RMW_IMPLEMENTATION']}")
+
+
+_prepare_ros_env()
 
 # ============================================================
 # 1. 앱 시작 (Isaac 모듈보다 먼저)

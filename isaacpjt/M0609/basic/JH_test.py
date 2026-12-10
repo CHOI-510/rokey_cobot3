@@ -1,7 +1,7 @@
 """[방향키 연습] Galbot G1 모델 움직이기
 
 실행: isaac_python isaacpjt/M0609/basic/JH_test.py
-기본 모델: ~/galbot-usds/G1/Galbot_G1.usda
+기본 모델: 프로젝트 안, 프로젝트 옆, 홈 폴더의 galbot-usds/G1/Galbot_G1.usda
 다른 모델 경로 사용: 위 명령 끝에 --usd /경로/g1.usd 추가
 """
 
@@ -32,11 +32,24 @@ def main():
     # Isaac Sim 5.1 기본 에셋에는 Galbot G1이 없어 로컬 모델을 사용한다.
     usd_path = args.usd
     if usd_path is None:
-        local_model = Path.home() / "galbot-usds/G1/Galbot_G1.usda"
-        if not local_model.is_file():
-            parser.error(f"Galbot G1 모델이 없습니다: {local_model}\n"
-                         "galbot-usds 저장소를 받거나 --usd로 모델 경로를 지정하세요.")
-        usd_path = str(local_model)
+        project_dir = Path(__file__).resolve().parents[3]
+        model_file = "galbot-usds/G1/Galbot_G1.usda"
+        model_paths = [
+            project_dir / model_file,
+            project_dir.parent / model_file,
+            Path.home() / model_file,
+        ]
+        for model_path in model_paths:
+            if model_path.is_file():
+                usd_path = str(model_path)
+                break
+        if usd_path is None:
+            checked_paths = "\n".join(str(path) for path in model_paths)
+            parser.error(
+                "Galbot G1 모델이 없습니다. 확인한 경로:\n"
+                f"{checked_paths}\n"
+                "--usd로 Galbot_G1.usda의 실제 경로를 지정하세요."
+            )
 
     from isaacsim import SimulationApp
 

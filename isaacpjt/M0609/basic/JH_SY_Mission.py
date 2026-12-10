@@ -10,6 +10,8 @@ import os
 import queue
 import random
 import subprocess
+import sys
+import traceback
 from threading import Thread
 from pathlib import Path
 
@@ -27,7 +29,47 @@ def parse_capture_color(argv=None):
     return parser.parse_args(argv).capture_color
 
 
+def bridge_environment(env, roots):
+    """Prefer the ROS libraries shipped with this Isaac Sim installation."""
+    distro = env.get("ROS_DISTRO") or "jazzy"
+    for root in roots:
+        for extension in ("isaacsim.ros2.core", "isaacsim.ros2.bridge"):
+            directories = [root / "exts" / extension]
+            directories.extend(sorted((root / "extscache").glob(f"{extension}-*")))
+            for directory in directories:
+                library = directory / distro / "lib"
+                if not (library / "librmw_fastrtps_cpp.so").is_file():
+                    continue
+                updated = env.copy()
+                updated["ROS_DISTRO"] = distro
+                updated["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
+                for key in ("LD_LIBRARY_PATH", "PYTHONPATH"):
+                    paths = [
+                        path for path in env.get(key, "").split(os.pathsep)
+                        if path and not path.startswith("/opt/ros/") and path != str(library)
+                    ]
+                    if key == "LD_LIBRARY_PATH":
+                        paths.insert(0, str(library))
+                    updated[key] = os.pathsep.join(paths)
+                return updated
+    return env
+
+
+def prepare_ros_bridge():
+    executable = Path(sys.executable)
+    roots = [*executable.parents, *executable.resolve().parents]
+    for key in ("ISAAC_PATH", "EXP_PATH"):
+        if os.environ.get(key):
+            path = Path(os.environ[key])
+            roots.extend((path, path.parent))
+    env = bridge_environment(os.environ.copy(), dict.fromkeys(roots))
+    if env != os.environ:
+        print(f"Isaac Sim ROS 2 라이브러리: {env['LD_LIBRARY_PATH'].split(os.pathsep)[0]}", flush=True)
+        os.execve(sys.executable, [sys.executable, *sys.argv], env)
+
+
 capture_color = parse_capture_color()
+prepare_ros_bridge()
 
 
 # ============================================================
@@ -42,6 +84,7 @@ simulation_app = SimulationApp({"headless": False})
 # ============================================================
 import numpy as np
 import omni.graph.core as og
+import omni.kit.app
 import omni.kit.commands
 from isaacsim.core.api import World
 from isaacsim.core.api.controllers import BaseController
@@ -303,8 +346,10 @@ omni.kit.commands.execute(
 task = PickEnvTask(name="pick_env")
 world.add_task(task)
 world.reset()
-enable_extension("isaacsim.ros2.bridge")
+bridge_name = "isaacsim.ros2.bridge"
+enable_extension(bridge_name)
 simulation_app.update()
+extensions = omni.kit.app.get_app().get_extension_manager()
 
 params = task.get_params()
 robot_name = params["robot_name"]["value"]
@@ -328,6 +373,7 @@ reset_needed = False
 settle_frames = 0
 bag_saved = False
 graph_started = False
+camera_failed = False
 image_requested = False
 detection_action = ArticulationAction(
     joint_positions=np.radians(DETECTION_DEG),
@@ -382,9 +428,21 @@ try:
             settle_frames += 1
             if settle_frames < DETECTION_SETTLE_FRAMES:
                 continue
-            if ros_ready and not image_requested:
+            if ros_ready and not image_requested and not camera_failed:
                 if not graph_started:
-                    start_camera_graph()
+                    if not extensions.is_extension_enabled(bridge_name):
+                        camera_failed = True
+                        print("ROS 2 Bridge 시작 실패: /rgb 발행과 bag 저장을 시작할 수 없습니다. 위 Bridge 로그를 확인하세요.",
+                              file=sys.stderr, flush=True)
+                        continue
+                    try:
+                        start_camera_graph()
+                    except Exception:
+                        camera_failed = True
+                        traceback.print_exc()
+                        print("RGB 그래프 시작 실패. Isaac Sim 창은 열린 상태로 유지합니다.",
+                              file=sys.stderr, flush=True)
+                        continue
                     graph_started = True
                 bag_color = 0 if bag_saved or capture_color is None else capture_color
                 ros_worker.stdin.write(f"{bag_color}\n")
